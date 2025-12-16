@@ -86,6 +86,9 @@ export function ResetUsersButton() {
               <li>Deletar TODOS os clientes</li>
               <li>Deletar TODAS as mensagens</li>
               <li>Deletar TODAS as configurações de vendedores</li>
+              <li>Deletar TODOS os números WhatsApp (principais e pessoais)</li>
+              <li>Deletar TODAS as configurações de números WhatsApp</li>
+              <li>Deletar TODAS as configurações da Evolution API</li>
               <li>Criar uma nova conta super-admin: gabriel.dialogue@gmail.com</li>
             </ul>
             <p className="font-semibold mt-4">Todos os dados serão perdidos permanentemente.</p>

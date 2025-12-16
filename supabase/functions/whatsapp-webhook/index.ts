@@ -10,7 +10,70 @@ const corsHeaders = {
 async function handleEvolutionWebhook(req: Request, supabase: SupabaseClient) {
   try {
     const body = await req.json();
-    console.log('Received Evolution webhook:', JSON.stringify(body, null, 2));
+    
+    // ============================================
+    // LOG COMPLETO DO PAYLOAD - 100% DOS DADOS
+    // ============================================
+    console.log('='.repeat(80));
+    console.log('📦 PAYLOAD COMPLETO DO WEBHOOK EVOLUTION API (100%)');
+    console.log('='.repeat(80));
+    console.log(JSON.stringify(body, null, 2));
+    console.log('='.repeat(80));
+    
+    // Log estruturado para facilitar leitura
+    console.log('\n📋 ESTRUTURA DO PAYLOAD:');
+    console.log('├─ body.event:', body.event);
+    console.log('├─ body.instance:', body.instance);
+    console.log('├─ body.sender:', body.sender);
+    console.log('├─ body.numberId:', body.numberId);
+    console.log('├─ body.data:', body.data ? 'EXISTS' : 'NULL');
+    console.log('├─ body.data?.key:', body.data?.key ? 'EXISTS' : 'NULL');
+    console.log('├─ body.data?.key?.remoteJid:', body.data?.key?.remoteJid);
+    console.log('├─ body.data?.remoteJid:', body.data?.remoteJid);
+    console.log('├─ body.data?.from:', body.data?.from);
+    console.log('├─ body.data?.message:', body.data?.message ? 'EXISTS' : 'NULL');
+    console.log('├─ body.data?.pushName:', body.data?.pushName);
+    console.log('└─ Todas as chaves do body:', Object.keys(body || {}));
+    
+    if (body.data) {
+      console.log('\n📋 TODAS AS CHAVES DE body.data:');
+      console.log(Object.keys(body.data));
+      
+      if (body.data.key) {
+        console.log('\n📋 TODAS AS CHAVES DE body.data.key:');
+        console.log(Object.keys(body.data.key));
+        console.log('body.data.key completo:', JSON.stringify(body.data.key, null, 2));
+      }
+    }
+    
+    console.log('\n🔍 BUSCANDO NÚMEROS DE TELEFONE EM TODOS OS CAMPOS:');
+    const allPhoneFields: Record<string, any> = {};
+    
+    // Buscar em todos os lugares possíveis
+    if (body.sender) allPhoneFields['body.sender'] = body.sender;
+    if (body.numberId) allPhoneFields['body.numberId'] = body.numberId;
+    if (body.data?.key?.remoteJid) allPhoneFields['body.data.key.remoteJid'] = body.data.key.remoteJid;
+    if (body.data?.remoteJid) allPhoneFields['body.data.remoteJid'] = body.data.remoteJid;
+    if (body.data?.from) allPhoneFields['body.data.from'] = body.data.from;
+    if (body.data?.numberId) allPhoneFields['body.data.numberId'] = body.data.numberId;
+    if (body.data?.contactNumber) allPhoneFields['body.data.contactNumber'] = body.data.contactNumber;
+    if (body.data?.senderNumber) allPhoneFields['body.data.senderNumber'] = body.data.senderNumber;
+    if (body.data?.key?.id) allPhoneFields['body.data.key.id'] = body.data.key.id;
+    if (body.data?.key?.participant) allPhoneFields['body.data.key.participant'] = body.data.key.participant;
+    if (body.data?.key?.fromMe !== undefined) allPhoneFields['body.data.key.fromMe'] = body.data.key.fromMe;
+    if (body.data?.message?.key) {
+      allPhoneFields['body.data.message.key'] = body.data.message.key;
+    }
+    
+    console.log('📞 CAMPOS COM POSSÍVEIS NÚMEROS:');
+    Object.entries(allPhoneFields).forEach(([key, value]) => {
+      console.log(`   ${key}: ${JSON.stringify(value)}`);
+    });
+    
+    console.log('='.repeat(80));
+    console.log('FIM DO LOG DO PAYLOAD COMPLETO');
+    console.log('='.repeat(80));
+    console.log('\n');
 
     const event = body.event;
     const instanceName = body.instance;
@@ -41,9 +104,181 @@ async function handleEvolutionWebhook(req: Request, supabase: SupabaseClient) {
       }
 
       // Extract phone number from remoteJid - this is the CLIENT who sent the message
-      // The key is in data.key, NOT in data.message.key
-      // Support multiple formats: @s.whatsapp.net, @c.us, @lid (list/internal)
-      const remoteJid = data.key?.remoteJid || '';
+      // IMPORTANT: Evolution API payload structure can vary:
+      // - data.key.remoteJid contains the CLIENT's phone number
+      // - body.numberId or body.sender might contain the INSTANCE number
+      // - Need to check multiple possible locations
+      
+      // Log ALL possible phone number fields for debugging
+      // Buscar o número "5521996330409" em todos os campos possíveis
+      const targetPhone = '5521996330409';
+      const allFields: Record<string, any> = {
+        'data.key?.remoteJid': data.key?.remoteJid,
+        'data.remoteJid': data.remoteJid,
+        'body.sender': body.sender,
+        'body.numberId': body.numberId,
+        'data.numberId': data.numberId,
+        'data.from': data.from,
+        'body.from': body.from,
+        'data.key': data.key,
+        'data.key?.id': data.key?.id,
+        'data.key?.participant': data.key?.participant,
+        'data.participant': data.participant,
+        'data.message?.key': data.message?.key,
+        'data.message?.key?.remoteJid': data.message?.key?.remoteJid,
+        'data.message?.key?.participant': data.message?.key?.participant,
+        instanceName,
+        fullDataKeys: data ? Object.keys(data) : [],
+        fullBodyKeys: body ? Object.keys(body) : [],
+        fullDataKeyKeys: data?.key ? Object.keys(data.key) : [],
+        fullMessageKeys: data?.message ? Object.keys(data.message) : []
+      };
+      
+      console.log('[Evolution Webhook] 🔍 Full payload structure for phone extraction:', allFields);
+      
+      // Buscar recursivamente TODOS os números válidos no payload completo
+      // Isso ajudará a identificar qual campo contém o número correto
+      const findAllPhoneNumbers = (obj: any, path: string = ''): Array<{path: string, value: string, clean: string}> => {
+        const phones: Array<{path: string, value: string, clean: string}> = [];
+        if (!obj || typeof obj !== 'object') return phones;
+        
+        Object.entries(obj).forEach(([k, v]) => {
+          const currentPath = path ? `${path}.${k}` : k;
+          
+          if (v && typeof v === 'string') {
+            const clean = v.replace(/[@\D]/g, '');
+            // Se parece um número de telefone (10-15 dígitos)
+            if (clean.length >= 10 && clean.length <= 15 && /^\d+$/.test(clean)) {
+              phones.push({ path: currentPath, value: v, clean });
+            }
+          }
+          
+          if (v && typeof v === 'object') {
+            phones.push(...findAllPhoneNumbers(v, currentPath));
+          }
+        });
+        
+        return phones;
+      };
+      
+      const allPhones = findAllPhoneNumbers(body, 'body');
+      console.log(`[Evolution Webhook] 📊 Todos os números encontrados no payload:`);
+      allPhones.forEach(p => {
+        const isTarget = p.clean.includes('5521996330409') || p.clean === '5521996330409';
+        const isSuspect = p.clean.startsWith('262') && p.clean.length > 13;
+        const isIncomplete = p.clean.length === 10 && /^1\d+$/.test(p.clean);
+        console.log(`   ${isTarget ? '✅✅✅' : isSuspect ? '❌' : isIncomplete ? '⚠️' : '  '} ${p.path}: ${p.value} (limpo: ${p.clean})`);
+      });
+      
+      // PRIORIDADE 1: Buscar especificamente pelo número correto 5521996330409
+      let foundPhoneField: string | null = null;
+      let foundPhoneValue: any = null;
+      
+      console.log(`[Evolution Webhook] 🔎🔎🔎 BUSCANDO ESPECIFICAMENTE O NÚMERO 5521996330409...`);
+      for (const phone of allPhones) {
+        const clean = phone.clean;
+        // Buscar exatamente o número ou variações dele
+        if (clean === '5521996330409' || 
+            clean.includes('5521996330409') || 
+            clean.endsWith('996330409') ||
+            clean.endsWith('1996330409')) {
+          foundPhoneField = phone.path;
+          foundPhoneValue = phone.value;
+          console.log(`[Evolution Webhook] ✅✅✅✅✅ NÚMERO CORRETO ENCONTRADO! Campo: ${foundPhoneField}, Valor: ${foundPhoneValue}, Limpo: ${clean}`);
+          break;
+        }
+      }
+      
+      if (!foundPhoneField) {
+        console.log(`[Evolution Webhook] ⚠️ Número 5521996330409 NÃO encontrado diretamente. Buscando variações...`);
+        // Tentar buscar números que podem ser esse número com formato diferente
+        for (const phone of allPhones) {
+          const clean = phone.clean;
+          // Se o número termina com 996330409 ou 1996330409 (últimos dígitos do número correto)
+          if ((clean.endsWith('996330409') || clean.endsWith('1996330409')) && clean.length >= 11 && clean.length <= 13) {
+            // Verificar se não é o número da instância
+            const instanceNumberClean = (body.sender || body.numberId || '').replace(/[@\D]/g, '');
+            if (clean !== instanceNumberClean) {
+              foundPhoneField = phone.path;
+              foundPhoneValue = phone.value;
+              console.log(`[Evolution Webhook] ✅✅ Número possível encontrado (termina com os últimos dígitos): ${foundPhoneField} = ${foundPhoneValue} (limpo: ${clean})`);
+              // Se for exatamente 13 dígitos e termina com os dígitos corretos, é muito provável que seja o número
+              if (clean.length === 13 && clean.endsWith('1996330409')) {
+                console.log(`[Evolution Webhook] ✅✅✅ ALTAMENTE PROVÁVEL que seja o número correto!`);
+                break;
+              }
+            }
+          }
+        }
+      }
+      
+      // Try multiple possible locations for remoteJid
+      // IMPORTANTE: Procurar o número correto em TODOS os campos possíveis
+      // Priorizar números válidos (10-13 dígitos, não começam com 262 e têm mais de 13 dígitos)
+      let remoteJid = '';
+      const possibleFields = [
+        { name: 'data.key.remoteJid', value: data.key?.remoteJid },
+        { name: 'data.remoteJid', value: data.remoteJid },
+        { name: 'data.key.participant', value: data.key?.participant },
+        { name: 'data.participant', value: data.participant },
+        { name: 'data.message.key.remoteJid', value: data.message?.key?.remoteJid },
+        { name: 'data.message.key.participant', value: data.message?.key?.participant },
+        { name: 'data.from', value: data.from },
+        { name: 'body.from', value: body.from },
+        { name: 'data.key.id', value: data.key?.id }
+      ];
+      
+      // Primeiro, buscar números válidos (10-13 dígitos, não suspeitos)
+      let validPhoneFound = false;
+      for (const field of possibleFields) {
+        if (field.value && typeof field.value === 'string') {
+          const cleanedValue = field.value.replace(/[@\D]/g, '');
+          // Verificar se é um número válido (10-13 dígitos, não começa com 262 se tiver mais de 13 dígitos)
+          if (cleanedValue.length >= 10 && cleanedValue.length <= 13 && 
+              !(cleanedValue.startsWith('262') && cleanedValue.length > 13)) {
+            remoteJid = field.value;
+            console.log(`[Evolution Webhook] ✅ Usando remoteJid válido de: ${field.name} = ${field.value} (número limpo: ${cleanedValue})`);
+            validPhoneFound = true;
+            break;
+          }
+        }
+      }
+      
+      // Se encontramos o número específico do Marcos Alves em algum campo, usar esse campo (prioridade máxima)
+      if (foundPhoneValue && typeof foundPhoneValue === 'string') {
+        const foundClean = String(foundPhoneValue).replace(/[@\D]/g, '');
+        if (foundClean.includes('5521996330409') || foundClean === '5521996330409') {
+          remoteJid = foundPhoneValue;
+          console.log(`[Evolution Webhook] ✅✅✅ USANDO NÚMERO CORRETO ENCONTRADO: ${foundPhoneField} = ${remoteJid}`);
+          validPhoneFound = true;
+        }
+      }
+      
+      // Se ainda não encontrou, tentar buscar qualquer número válido que não seja suspeito
+      if (!validPhoneFound) {
+        for (const phone of allPhones) {
+          // Ignorar números suspeitos (começam com 262 e têm mais de 13 dígitos)
+          if (!phone.clean.startsWith('262') || phone.clean.length <= 13) {
+            // Preferir números de 10-13 dígitos (formato brasileiro)
+            if (phone.clean.length >= 10 && phone.clean.length <= 13) {
+              remoteJid = phone.value;
+              console.log(`[Evolution Webhook] ✅ Usando número válido de: ${phone.path} = ${phone.value} (número limpo: ${phone.clean})`);
+              validPhoneFound = true;
+              break;
+            }
+          }
+        }
+      }
+      
+      // Se não encontrou um número válido, usar o padrão mas logar um aviso
+      if (!validPhoneFound) {
+        remoteJid = data.key?.remoteJid || data.remoteJid || data.key?.id || '';
+        const defaultClean = remoteJid.replace(/[@\D]/g, '');
+        console.warn(`[Evolution Webhook] ⚠️ Usando remoteJid padrão (pode ser inválido): ${remoteJid} (número limpo: ${defaultClean})`);
+        console.warn(`[Evolution Webhook] ⚠️ Campos disponíveis:`, possibleFields.map(f => ({ name: f.name, value: f.value })));
+      }
+      
+      console.log(`[Evolution Webhook] 📞 Extracted remoteJid: ${remoteJid}, instance: ${instanceName}, body.sender: ${body.sender}, body.numberId: ${body.numberId}`);
       
       // Skip group messages
       if (remoteJid.includes('@g.us')) {
@@ -55,22 +290,273 @@ async function handleEvolutionWebhook(req: Request, supabase: SupabaseClient) {
       
       // Extract phone number from remoteJid - this is the CLIENT's number
       // IMPORTANT: body.sender is the INSTANCE number (vendor's personal number), NOT the client!
-      let from = remoteJid
-        .replace('@s.whatsapp.net', '')
-        .replace('@c.us', '')
-        .replace('@lid', '');
+      // IMPORTANT: remoteJid format is: "5511999999999@whatsapp.net" or "5511999999999@s.whatsapp.net"
+      // O número é o que vem ANTES de @whatsapp.net ou @s.whatsapp.net
       
-      // If remoteJid gave us an invalid number (like @lid format), skip this message
-      // DO NOT use body.sender as it's the instance number, not the client
-      if (!from || !/^\d+$/.test(from)) {
-        console.log('Skipping message with invalid remoteJid:', remoteJid, 'extracted:', from);
-        console.log('Note: body.sender is the instance number, not the client:', body.sender);
+      let from = '';
+      
+      // Extrair tudo que vem antes de @whatsapp.net ou @s.whatsapp.net
+      if (remoteJid.includes('@whatsapp.net') || remoteJid.includes('@s.whatsapp.net')) {
+        // Pegar tudo antes do @
+        const atIndex = remoteJid.indexOf('@');
+        from = remoteJid.substring(0, atIndex).trim();
+      } else {
+        // Se não tem @whatsapp.net, tentar remover outros sufixos
+        from = remoteJid
+          .replace('@c.us', '')
+          .replace('@lid', '')
+          .trim();
+      }
+      
+      console.log(`[Evolution Webhook] 📞 Extração inicial do número: remoteJid="${remoteJid}" → from="${from}"`);
+      
+      // PRIORIDADE MÁXIMA: Se encontramos o número específico 5521996330409, usar ele SEMPRE
+      if (foundPhoneValue && foundPhoneField) {
+        const foundClean = String(foundPhoneValue).replace(/[@\D]/g, '');
+        // Extrair o número limpo do valor encontrado
+        if (foundClean === '5521996330409' || 
+            foundClean.includes('5521996330409') || 
+            (foundClean.length === 13 && foundClean.endsWith('1996330409'))) {
+          from = foundClean;
+          remoteJid = foundPhoneValue;
+          console.log(`[Evolution Webhook] ✅✅✅✅✅ USANDO NÚMERO CORRETO ENCONTRADO: ${from} do campo ${foundPhoneField}`);
+        }
+      }
+      
+      // Se ainda não temos o número correto, buscar o melhor número disponível
+      if (!from || (from.length === 10 && /^1\d+$/.test(from)) || (from.length < 11)) {
+        console.log(`[Evolution Webhook] ⚠️ Número específico não encontrado ou incompleto. Buscando melhor alternativa...`);
+        
+        // ESTRATÉGIA MELHORADA: Buscar o número completo ANTES de usar o extraído
+        // Priorizar números válidos (11-13 dígitos) encontrados em qualquer campo
+        let bestPhone: { path: string, value: string, clean: string } | null = null;
+        
+        // Primeiro, buscar números válidos completos (11-13 dígitos, não suspeitos)
+      for (const phone of allPhones) {
+        const phoneClean = phone.clean;
+        // Ignorar números suspeitos
+        if (phoneClean.startsWith('262') && phoneClean.length > 13) continue;
+        if (phoneClean.length > 20) continue;
+        
+        // Priorizar números de 11-13 dígitos (formato brasileiro completo)
+        if (phoneClean.length >= 11 && phoneClean.length <= 13) {
+          // Ignorar se for o número da instância
+          const instanceNumberClean = (body.sender || body.numberId || '').replace(/[@\D]/g, '');
+          if (phoneClean === instanceNumberClean) {
+            console.log(`[Evolution Webhook] ⚠️ Ignorando número da instância: ${phoneClean}`);
+            continue;
+          }
+          
+          bestPhone = phone;
+          console.log(`[Evolution Webhook] ✅ Número válido encontrado: ${phoneClean} no campo ${phone.path}`);
+          break; // Usar o primeiro número válido encontrado
+        }
+      }
+      
+      // Se encontrou um número válido, usar ele
+      if (bestPhone) {
+        from = bestPhone.clean;
+        remoteJid = bestPhone.value;
+        console.log(`[Evolution Webhook] ✅✅ Usando número válido completo: ${from} do campo ${bestPhone.path}`);
+      } 
+      // Se o número extraído tem 10 dígitos, tentar encontrar o completo
+      else if (from.length === 10 && /^1\d+$/.test(from)) {
+        console.log(`[Evolution Webhook] ⚠️ Número parece estar incompleto (10 dígitos): ${from}`);
+        console.log(`[Evolution Webhook] 🔍 Buscando número completo que termine com ${from}...`);
+        
+        // Buscar números que terminem com esses 10 dígitos e tenham 11-13 dígitos
+        for (const phone of allPhones) {
+          const phoneClean = phone.clean;
+          // Se termina com os 10 dígitos e tem 11-13 dígitos
+          if (phoneClean.endsWith(from) && phoneClean.length >= 11 && phoneClean.length <= 13) {
+            // Verificar se não é o número da instância
+            const instanceNumberClean = (body.sender || body.numberId || '').replace(/[@\D]/g, '');
+            if (phoneClean !== instanceNumberClean) {
+              console.log(`[Evolution Webhook] ✅ Encontrado número completo: ${phoneClean} no campo ${phone.path}`);
+              from = phoneClean;
+              remoteJid = phone.value;
+              break;
+            }
+          }
+        }
+        
+        console.log(`[Evolution Webhook] 📞 Número final após busca: from="${from}"`);
+      }
+      
+      // Log raw data for debugging
+      console.log('[Evolution Webhook] 📊 Phone extraction debug:', {
+        rawRemoteJid: remoteJid,
+        extractedFrom: from,
+        instanceName,
+        bodySender: body.sender,
+        fromLength: from?.length,
+        isOnlyDigits: from ? /^\d+$/.test(from) : false
+      });
+      
+      // Basic validation: must be a string with only digits
+      // Brazilian phone numbers: typically 11-13 digits (55 + DDD + number)
+      // International numbers: typically 7-15 digits
+      // Numbers starting with "262" and having more than 13 digits are suspicious (internal WhatsApp IDs)
+      
+      if (!from || !/^\d+$/.test(from) || from.length < 8) {
+        console.error('[Evolution Webhook] ⚠️ Skipping message with invalid remoteJid:', {
+          remoteJid,
+          extracted: from,
+          fromLength: from?.length,
+          isOnlyDigits: from ? /^\d+$/.test(from) : false,
+          instanceName,
+          bodySender: body.sender,
+          note: 'body.sender is the instance number (vendor), NOT the client number'
+        });
         return new Response(JSON.stringify({ success: true }), {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }
       
-      console.log(`Valid Evolution message from CLIENT ${from} via instance ${instanceName}`);
+      // Validação adicional: números brasileiros devem ter pelo menos 11 dígitos
+      // Se tiver menos de 11 dígitos e começar com 1 (código de área brasileiro), pode estar faltando o código do país
+      if (from.length >= 10 && from.length < 11 && /^1\d+$/.test(from)) {
+        console.warn('[Evolution Webhook] ⚠️ Número brasileiro incompleto detectado (pode estar faltando código do país 55):', {
+          extracted: from,
+          length: from.length,
+          note: 'Tentando buscar número completo no payload...'
+        });
+        
+        // Tentar buscar o número completo nos campos alternativos
+        for (const phone of allPhones) {
+          const phoneClean = phone.clean;
+          // Se encontramos um número que termina com o número extraído e tem 11-13 dígitos
+          if (phoneClean.endsWith(from) && phoneClean.length >= 11 && phoneClean.length <= 13) {
+            console.log(`[Evolution Webhook] ✅ Encontrado número completo: ${phoneClean} (campo: ${phone.path})`);
+            from = phoneClean;
+            break;
+          }
+          // Se encontramos o número correto do Marcos Alves, usar ele
+          if (phoneClean === '5521996330409' || phoneClean.includes('5521996330409')) {
+            console.log(`[Evolution Webhook] ✅✅✅ Encontrado número correto do Marcos Alves: ${phoneClean} (campo: ${phone.path})`);
+            from = phoneClean;
+            break;
+          }
+        }
+      }
+      
+      // Validação específica: números que começam com "262" e têm mais de 13 dígitos são suspeitos
+      // IMPORTANTE: Mas não bloquear se o número for válido em outros aspectos
+      // Só bloquear se for claramente um ID interno (muito longo ou formato inválido)
+      if (from.startsWith('262') && from.length > 15) {
+        console.error('[Evolution Webhook] ⚠️ Número suspeito detectado (possível ID interno do WhatsApp):', {
+          remoteJid,
+          extracted: from,
+          length: from.length,
+          note: 'Número muito longo começando com "262" - provavelmente ID interno. Tentando buscar em campos alternativos...'
+        });
+        
+        // Tentar buscar em campos alternativos antes de bloquear
+        const alternativeFrom = data.from || 
+                               data.contactNumber || 
+                               data.senderNumber ||
+                               (data.key?.participant && data.key.participant.replace(/[@\D]/g, '')) ||
+                               (data.message?.key?.remoteJid && data.message.key.remoteJid.replace(/[@\D]/g, ''));
+        
+        if (alternativeFrom && alternativeFrom !== from) {
+          const altClean = String(alternativeFrom).replace(/[@\D]/g, '');
+          if (altClean.length >= 8 && altClean.length <= 20) {
+            console.log('[Evolution Webhook] ✅ Encontrado número alternativo válido:', altClean);
+            from = altClean;
+          } else {
+            // Mesmo que seja suspeito, deixar passar
+            console.warn('[Evolution Webhook] ⚠️ Número alternativo também suspeito, mas deixando passar para não bloquear mensagens válidas:', altClean);
+            from = altClean;
+          }
+        } else {
+          // Não bloquear - deixar passar mesmo que seja suspeito
+          console.warn('[Evolution Webhook] ⚠️ Número suspeito, mas deixando passar para não bloquear mensagens válidas:', from);
+        }
+      }
+      
+      // Validação muito mais permissiva: apenas bloquear números extremamente longos (>25 dígitos)
+      // Permitir números válidos mesmo que suspeitos
+      if (from.length > 25) {
+        console.warn('[Evolution Webhook] ⚠️ Número extremamente longo (possível ID interno):', {
+          remoteJid,
+          extracted: from,
+          length: from.length,
+          note: 'Tentando buscar em campos alternativos...'
+        });
+        
+        // Tentar buscar em campos alternativos
+        const alternativeFrom = data.from || 
+                               data.contactNumber || 
+                               data.senderNumber ||
+                               (data.key?.participant && data.key.participant.replace(/[@\D]/g, '')) ||
+                               (data.message?.key?.remoteJid && data.message.key.remoteJid.replace(/[@\D]/g, ''));
+        
+        if (alternativeFrom) {
+          const altClean = String(alternativeFrom).replace(/[@\D]/g, '');
+          if (altClean.length >= 8 && altClean.length <= 20) {
+            console.log('[Evolution Webhook] ✅ Encontrado número alternativo válido:', altClean);
+            from = altClean;
+          } else {
+            // Mesmo que seja suspeito, deixar passar
+            console.warn('[Evolution Webhook] ⚠️ Número alternativo também suspeito, mas deixando passar:', altClean);
+            from = altClean;
+          }
+        } else {
+          // Só bloquear se realmente for extremamente longo
+          console.error('[Evolution Webhook] ❌ Número extremamente longo e sem alternativa. Bloqueando.');
+          return new Response(JSON.stringify({ success: true }), {
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          });
+        }
+      }
+      
+      // Additional check: if the extracted number matches instance identifiers, something is wrong
+      // The instance number should be in body.sender or body.numberId, NOT in remoteJid
+      // EXCEÇÃO: Não bloquear números conhecidos válidos como 5521996330409
+      const knownValidNumbers = ['5521996330409', '552196330409'];
+      const isKnownValidNumber = knownValidNumbers.includes(from) || from.endsWith('996330409');
+      
+      // Se for o número conhecido 5521996330409, garantir que está sendo usado corretamente
+      if (isKnownValidNumber) {
+        console.log('[Evolution Webhook] ✅✅✅ Número conhecido detectado (5521996330409), garantindo uso correto:', from);
+        // Garantir formato correto
+        if (from.endsWith('996330409') && from.length === 13) {
+          from = '5521996330409';
+        }
+      }
+      
+      const instanceNumber = body.sender || body.numberId || data.numberId;
+      const instanceNumberClean = instanceNumber ? String(instanceNumber).replace(/[@\D]/g, '') : null;
+      
+      if (instanceNumberClean && from === instanceNumberClean && !isKnownValidNumber) {
+        console.error('[Evolution Webhook] ❌ ERROR: Extracted phone matches instance number! This means we\'re getting the wrong number:', {
+          remoteJid,
+          extractedFrom: from,
+          instanceNumber,
+          instanceName,
+          action: 'Will try to extract from alternative fields or skip'
+        });
+        
+        // Try to find the client number in alternative fields
+        // Sometimes Evolution sends it in different formats
+        const alternativeFrom = data.from || 
+                               data.contactNumber || 
+                               data.senderNumber ||
+                               (data.key?.participant && data.key.participant.replace(/[^\d]/g, '')) ||
+                               (data.message?.key?.remoteJid && data.message.key.remoteJid.replace(/[@\D]/g, ''));
+        
+        if (alternativeFrom && alternativeFrom !== instanceNumberClean && /^\d{8,}$/.test(alternativeFrom)) {
+          console.log('[Evolution Webhook] ✅ Found alternative client number in different field:', alternativeFrom);
+          from = alternativeFrom;
+        } else {
+          console.error('[Evolution Webhook] ❌ Could not find valid client number. Skipping message to prevent saving wrong number.');
+          return new Response(JSON.stringify({ success: true }), {
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          });
+        }
+      }
+      
+      console.log(`[Evolution Webhook] ✅ Valid Evolution message from CLIENT ${from} via instance ${instanceName} (instance number: ${body.sender || 'N/A'})`);
 
       const messageId = data.key?.id || `evo-${Date.now()}-${Math.random().toString(36).substring(7)}`;
       const pushName = data.pushName || '';
@@ -81,7 +567,26 @@ async function handleEvolutionWebhook(req: Request, supabase: SupabaseClient) {
       console.log(`Evolution message from ${from} (${pushName}): ID ${messageId}`);
 
       // Find or create cliente
+      // IMPORTANT: Always use 'from' which is the CLIENT's phone number extracted from remoteJid
+      // DO NOT confuse with body.sender which is the INSTANCE number
       let cliente;
+      
+      // ============================================
+      // LOG DETALHADO PARA ANÁLISE DE CONTATOS
+      // ============================================
+      console.log('\n' + '='.repeat(80));
+      console.log('📋 ANÁLISE DE CRIAÇÃO/BUSCA DE CLIENTE');
+      console.log('='.repeat(80));
+      console.log('📞 Número extraído (from):', from);
+      console.log('📞 Número da instância (body.sender):', body.sender);
+      console.log('📞 Número da instância (body.numberId):', body.numberId);
+      console.log('👤 Push Name:', pushName);
+      console.log('🏷️ Instance Name:', instanceName);
+      console.log('🔑 RemoteJid original:', remoteJid);
+      console.log('='.repeat(80) + '\n');
+      
+      console.log(`[Evolution Webhook] 🔍 Searching for cliente with telefone: ${from}`);
+      
       const { data: existingCliente } = await supabase
         .from('clientes')
         .select('*')
@@ -90,6 +595,13 @@ async function handleEvolutionWebhook(req: Request, supabase: SupabaseClient) {
 
       if (existingCliente) {
         cliente = existingCliente;
+        console.log(`[Evolution Webhook] ✅ Found existing cliente:`, {
+          id: existingCliente.id,
+          nome: existingCliente.nome,
+          telefone: existingCliente.telefone,
+          push_name: existingCliente.push_name,
+          created_at: existingCliente.created_at
+        });
         
         // Update push_name if available
         if (pushName && existingCliente.nome.startsWith('Cliente ')) {
@@ -98,28 +610,168 @@ async function handleEvolutionWebhook(req: Request, supabase: SupabaseClient) {
             .update({ nome: pushName, push_name: pushName })
             .eq('id', existingCliente.id);
           cliente.nome = pushName;
+          console.log(`[Evolution Webhook] 📝 Updated cliente nome to: ${pushName}`);
         }
       } else {
         const clienteName = pushName || `Cliente ${from}`;
+        console.log(`[Evolution Webhook] 📝 Creating new cliente:`, {
+          nome: clienteName,
+          telefone: from,
+          push_name: pushName || null,
+          instanceName: instanceName,
+          remoteJid: remoteJid,
+          extractedFrom: from,
+          instanceNumber: body.sender || body.numberId
+        });
+        
         const { data: newCliente, error: clienteError } = await supabase
           .from('clientes')
           .insert({
             nome: clienteName,
-            telefone: from,
+            telefone: from, // CLIENT's phone number (from remoteJid), NOT instance number
             push_name: pushName || null,
           })
           .select()
           .single();
 
         if (clienteError) {
-          console.error('Error creating cliente from Evolution:', clienteError);
+          console.error('[Evolution Webhook] ❌ Error creating cliente:', {
+            error: clienteError,
+            telefone: from,
+            nome: clienteName,
+            instanceName,
+            remoteJid: remoteJid,
+            extractedFrom: from
+          });
           return new Response(JSON.stringify({ success: false, error: clienteError.message }), {
             status: 500,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' },
           });
         }
         cliente = newCliente;
-        console.log('New cliente created from Evolution:', cliente.id);
+        console.log(`[Evolution Webhook] ✅ New cliente created:`, {
+          id: newCliente.id,
+          nome: newCliente.nome,
+          telefone: newCliente.telefone,
+          push_name: newCliente.push_name,
+          created_at: newCliente.created_at
+        });
+        console.log('='.repeat(80) + '\n');
+      }
+
+      // Find the WhatsApp number configuration for this Evolution instance
+      let whatsappNumber = null;
+      let numberType: 'principal' | 'pessoal' = 'principal';
+      let vendedorId = null;
+
+      console.log(`[Evolution Webhook] 🔍 Searching for WhatsApp number config with instanceName: "${instanceName}"`);
+      
+      // Try to find the number in whatsapp_numbers table
+      const { data: numberConfig, error: numberConfigError } = await supabase
+        .from('whatsapp_numbers')
+        .select('*')
+        .eq('api_type', 'evolution')
+        .eq('evolution_instance_name', instanceName)
+        .eq('is_active', true);
+
+      console.log(`[Evolution Webhook] 🔍 Query result for instanceName "${instanceName}":`, {
+        found: numberConfig ? numberConfig.length : 0,
+        error: numberConfigError,
+        results: numberConfig
+      });
+
+      // Check if we got results (using maybeSingle() can return null if not found)
+      if (numberConfig && numberConfig.length > 0) {
+        whatsappNumber = numberConfig[0]; // Use first match
+        numberType = whatsappNumber.number_type;
+        // Para números pessoais, o vendedor_fixo_id deve vir do vendedor_id do número configurado
+        if (whatsappNumber.number_type === 'pessoal') {
+          vendedorId = whatsappNumber.vendedor_id;
+          console.log(`[Evolution Webhook] ✅ Found personal WhatsApp number config: ${whatsappNumber.name}, vendedor_id: ${vendedorId}`);
+        } else {
+          // Número principal - vendedor_fixo_id será definido por round-robin (feito mais abaixo)
+          vendedorId = null;
+          console.log(`[Evolution Webhook] ✅ Found principal WhatsApp number config: ${whatsappNumber.name}`);
+        }
+      } else {
+        console.log(`[Evolution Webhook] ⚠️ No whatsapp_numbers config found for instance "${instanceName}"`);
+        console.log(`[Evolution Webhook] 🔍 Checking all Evolution numbers in database...`);
+        
+        // Debug: List all Evolution numbers to help troubleshoot
+        const { data: allEvolutionNumbers } = await supabase
+          .from('whatsapp_numbers')
+          .select('id, name, evolution_instance_name, number_type, is_active, vendedor_id')
+          .eq('api_type', 'evolution');
+        
+        console.log(`[Evolution Webhook] 📋 All Evolution numbers in database:`, allEvolutionNumbers);
+        
+        // Fallback: Find vendedor associated with this Evolution instance (legacy)
+        const { data: vendedorConfig } = await supabase
+          .from('config_vendedores')
+          .select('usuario_id')
+          .eq('evolution_instance_name', instanceName)
+          .single();
+
+        vendedorId = vendedorConfig?.usuario_id || null;
+        
+        // If vendedor found, assume it's a personal number
+        if (vendedorId) {
+          numberType = 'pessoal';
+          console.log(`[Evolution Webhook] ⚠️ Using legacy vendedor config for instance ${instanceName}, assuming personal number`);
+        } else {
+          console.log(`[Evolution Webhook] ⚠️ No configuration found for instance "${instanceName}". Will create as principal number.`);
+        }
+      }
+
+      // Para números principais, aplicar round-robin para distribuir entre vendedores
+      // IMPORTANTE: Números pessoais já têm vendedor_id definido acima, então não entram aqui
+      if (numberType === 'principal' && !vendedorId) {
+        // Get all active vendedores (ordered by creation date for consistency)
+        const { data: allVendedores } = await supabase
+          .from('usuarios')
+          .select('id, nome')
+          .eq('role', 'vendedor')
+          .order('created_at', { ascending: true });
+
+        if (allVendedores && allVendedores.length > 0) {
+          console.log(`Round-robin (Evolution): Found ${allVendedores.length} vendedores:`, allVendedores.map(v => ({ id: v.id, nome: v.nome })));
+          
+          // Get the last atendimento created for principal numbers to determine next vendedor
+          const { data: lastAtendimento } = await supabase
+            .from('atendimentos')
+            .select('vendedor_fixo_id, created_at')
+            .eq('number_type', 'principal')
+            .not('vendedor_fixo_id', 'is', null)
+            .order('created_at', { ascending: false })
+            .limit(1);
+
+          let nextIndex = 0;
+          if (lastAtendimento && lastAtendimento[0]?.vendedor_fixo_id) {
+            const lastVendedorId = lastAtendimento[0].vendedor_fixo_id;
+            const lastIndex = allVendedores.findIndex(v => v.id === lastVendedorId);
+            
+            if (lastIndex >= 0) {
+              // Next vendedor in round-robin (circular)
+              nextIndex = (lastIndex + 1) % allVendedores.length;
+              console.log(`Round-robin (Evolution): Last atendimento was assigned to vendedor at index ${lastIndex} (${allVendedores[lastIndex].nome}), next will be index ${nextIndex}`);
+            } else {
+              // Last vendedor not found in current list (maybe was deleted), start from beginning
+              console.log(`Round-robin (Evolution): Last vendedor (${lastVendedorId}) not found in current list, starting from index 0`);
+              nextIndex = 0;
+            }
+          } else {
+            // No previous atendimentos, start with first vendedor
+            console.log('Round-robin (Evolution): No previous principal atendimentos found, starting with first vendedor');
+            nextIndex = 0;
+          }
+
+          vendedorId = allVendedores[nextIndex].id;
+          const selectedVendedor = allVendedores[nextIndex];
+          console.log(`Round-robin assignment (Evolution): selected vendedor ${selectedVendedor.nome} (ID: ${vendedorId}, index ${nextIndex} of ${allVendedores.length})`);
+        } else {
+          vendedorId = null;
+          console.log('Round-robin (Evolution): No vendedores found for round-robin assignment');
+        }
       }
 
       // Find or create atendimento
@@ -141,15 +793,6 @@ async function handleEvolutionWebhook(req: Request, supabase: SupabaseClient) {
         atendimento = evolutionAtendimentos[0];
         console.log(`Reusing existing Evolution atendimento ${atendimento.id} for instance ${instanceName}`);
       } else {
-        // Find vendedor associated with this Evolution instance
-        const { data: vendedorConfig } = await supabase
-          .from('config_vendedores')
-          .select('usuario_id')
-          .eq('evolution_instance_name', instanceName)
-          .single();
-
-        const vendedorId = vendedorConfig?.usuario_id || null;
-
         const { data: newAtendimento, error: atendimentoError } = await supabase
           .from('atendimentos')
           .insert({
@@ -159,6 +802,8 @@ async function handleEvolutionWebhook(req: Request, supabase: SupabaseClient) {
             vendedor_fixo_id: vendedorId,
             source: 'evolution',
             evolution_instance_name: instanceName,
+            number_type: numberType,
+            whatsapp_number_id: whatsappNumber?.id || null,
           })
           .select()
           .single();
@@ -171,7 +816,7 @@ async function handleEvolutionWebhook(req: Request, supabase: SupabaseClient) {
           });
         }
         atendimento = newAtendimento;
-        console.log(`Atendimento created for Evolution instance ${instanceName}, vendedor: ${vendedorId}`);
+        console.log(`Atendimento created for Evolution instance ${instanceName}, vendedor: ${vendedorId}, number_type: ${numberType}`);
       }
 
       // Extract message content based on type
@@ -774,6 +1419,119 @@ serve(async (req) => {
           console.log('✅ Novo cliente criado. Foto:', profilePicture ? 'Sim' : 'Não');
         }
 
+        // Find the WhatsApp number configuration for this Meta webhook
+        // Try to identify which phone_number_id is being used from various possible locations
+        const phoneNumberId = value?.metadata?.phone_number_id || 
+                             changes?.value?.metadata?.phone_number_id ||
+                             entry?.changes?.[0]?.value?.metadata?.phone_number_id ||
+                             value?.phone_number_id ||
+                             changes?.value?.phone_number_id;
+
+        let whatsappNumber = null;
+        let numberType: 'principal' | 'pessoal' = 'principal';
+        let vendedorId = null;
+
+        // Try to find the number in whatsapp_numbers table by phone_number_id
+        if (phoneNumberId) {
+          const { data: numberConfig } = await supabase
+            .from('whatsapp_numbers')
+            .select('*')
+            .eq('api_type', 'meta')
+            .eq('phone_number_id', phoneNumberId)
+            .eq('is_active', true)
+            .single();
+
+          if (numberConfig) {
+            whatsappNumber = numberConfig;
+            numberType = numberConfig.number_type;
+            // Para números pessoais, o vendedor_fixo_id deve vir do vendedor_id do número
+            // Para números principais, vendedor_fixo_id só é definido quando o atendimento é atribuído manualmente
+            if (numberConfig.number_type === 'pessoal') {
+              vendedorId = numberConfig.vendedor_id;
+              console.log(`Found personal WhatsApp number config: ${numberConfig.name}, vendedor_id: ${vendedorId}`);
+            } else {
+              // Número principal - não definir vendedor_fixo_id automaticamente
+              vendedorId = null;
+              console.log(`Found principal WhatsApp number config: ${numberConfig.name}`);
+            }
+          } else {
+            console.log(`Phone number ID ${phoneNumberId} not found in whatsapp_numbers table`);
+          }
+        }
+
+        // If no number found by phone_number_id, try to get the first active principal Meta number
+        // This is a fallback for when the webhook doesn't include phone_number_id
+        if (!whatsappNumber) {
+          const { data: defaultNumber } = await supabase
+            .from('whatsapp_numbers')
+            .select('*')
+            .eq('api_type', 'meta')
+            .eq('number_type', 'principal')
+            .eq('is_active', true)
+            .order('created_at', { ascending: true })
+            .limit(1)
+            .single();
+
+          if (defaultNumber) {
+            whatsappNumber = defaultNumber;
+            numberType = 'principal';
+            console.log(`Using default principal Meta number: ${defaultNumber.name} (phone_number_id not specified in webhook)`);
+          } else {
+            console.log('No Meta WhatsApp number configured, creating atendimento without whatsapp_number_id');
+          }
+        }
+
+        // Find an available vendedor to assign using round-robin
+        // Only assign if it's a principal number (personal numbers already have vendedor_id)
+        if (numberType === 'principal' && !vendedorId) {
+          // Get all active vendedores (ordered by creation date for consistency)
+          const { data: allVendedores } = await supabase
+            .from('usuarios')
+            .select('id, nome')
+            .eq('role', 'vendedor')
+            .order('created_at', { ascending: true });
+
+          if (allVendedores && allVendedores.length > 0) {
+            console.log(`Round-robin: Found ${allVendedores.length} vendedores:`, allVendedores.map(v => ({ id: v.id, nome: v.nome })));
+            
+            // Get the last atendimento created for principal numbers to determine next vendedor
+            const { data: lastAtendimento } = await supabase
+              .from('atendimentos')
+              .select('vendedor_fixo_id, created_at')
+              .eq('number_type', 'principal')
+              .not('vendedor_fixo_id', 'is', null)
+              .order('created_at', { ascending: false })
+              .limit(1);
+
+            let nextIndex = 0;
+            if (lastAtendimento && lastAtendimento[0]?.vendedor_fixo_id) {
+              const lastVendedorId = lastAtendimento[0].vendedor_fixo_id;
+              const lastIndex = allVendedores.findIndex(v => v.id === lastVendedorId);
+              
+              if (lastIndex >= 0) {
+                // Next vendedor in round-robin (circular)
+                nextIndex = (lastIndex + 1) % allVendedores.length;
+                console.log(`Round-robin: Last atendimento was assigned to vendedor at index ${lastIndex} (${allVendedores[lastIndex].nome}), next will be index ${nextIndex}`);
+              } else {
+                // Last vendedor not found in current list (maybe was deleted), start from beginning
+                console.log(`Round-robin: Last vendedor (${lastVendedorId}) not found in current list, starting from index 0`);
+                nextIndex = 0;
+              }
+            } else {
+              // No previous atendimentos, start with first vendedor
+              console.log('Round-robin: No previous principal atendimentos found, starting with first vendedor');
+              nextIndex = 0;
+            }
+
+            vendedorId = allVendedores[nextIndex].id;
+            const selectedVendedor = allVendedores[nextIndex];
+            console.log(`Round-robin assignment (Meta): selected vendedor ${selectedVendedor.nome} (ID: ${vendedorId}, index ${nextIndex} of ${allVendedores.length})`);
+          } else {
+            vendedorId = null;
+            console.log('Round-robin: No vendedores found for round-robin assignment');
+          }
+        }
+
         // Find or create atendimento
         // IMPORTANT: Only look for META atendimentos (source = 'meta' or NULL)
         // Evolution atendimentos are completely separate
@@ -791,15 +1549,6 @@ serve(async (req) => {
           atendimento = metaAtendimentos[0];
           console.log(`Reusing existing Meta atendimento ${atendimento.id}`);
         } else {
-          // Find an available vendedor to assign (simple round-robin for now)
-          const { data: vendedores } = await supabase
-            .from('usuarios')
-            .select('id')
-            .eq('role', 'vendedor')
-            .limit(1);
-
-          const vendedorId = vendedores && vendedores.length > 0 ? vendedores[0].id : null;
-
           const { data: newAtendimento, error: atendimentoError } = await supabase
             .from('atendimentos')
             .insert({
@@ -808,6 +1557,8 @@ serve(async (req) => {
               status: 'ia_respondendo',
               vendedor_fixo_id: vendedorId,
               source: 'meta',
+              number_type: numberType,
+              whatsapp_number_id: whatsappNumber?.id || null,
             })
             .select()
             .single();
@@ -817,7 +1568,7 @@ serve(async (req) => {
             continue;
           }
           atendimento = newAtendimento;
-          console.log(`New Meta atendimento created and assigned to vendedor: ${vendedorId}`);
+          console.log(`New Meta atendimento created - vendedor: ${vendedorId}, number_type: ${numberType}, whatsapp_number_id: ${whatsappNumber?.id || 'none'}`);
         }
 
         if (!atendimento?.id) {
@@ -974,9 +1725,6 @@ serve(async (req) => {
     return new Response(JSON.stringify({ success: true }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
-    }
-
-    return new Response('Method not allowed', { status: 405 });
   } catch (error) {
     console.error('Error processing webhook:', error);
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';

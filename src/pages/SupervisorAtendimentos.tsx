@@ -1,7 +1,7 @@
 import { MainLayout } from "@/components/layout/MainLayout";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { MessageSquare, Users, Loader2, ChevronLeft, ChevronRight, User, Phone, Search, Tag, Clock, Inbox, CheckCircle } from "lucide-react";
+import { MessageSquare, Users, Loader2, ChevronLeft, ChevronRight, User, Phone, Search, Tag, Clock, Inbox, CheckCircle, Building, Smartphone } from "lucide-react";
 import { useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { AtendimentoChatModal } from "@/components/supervisor/AtendimentoChatModal";
@@ -41,6 +41,7 @@ interface Atendimento {
   created_at: string;
   updated_at: string;
   vendedor_fixo_id: string | null;
+  number_type: 'principal' | 'pessoal' | null;
   clientes: {
     nome: string;
     telefone: string;
@@ -64,6 +65,7 @@ export default function SupervisorAtendimentos() {
   const [selectedAtendimento, setSelectedAtendimento] = useState<Atendimento | null>(null);
   const [selectedNaoAtribuido, setSelectedNaoAtribuido] = useState<Atendimento | null>(null);
   const [activeTab, setActiveTab] = useState<string>("atribuidos");
+  const [numberTypeTab, setNumberTypeTab] = useState<'principal' | 'pessoal' | 'all'>('all');
   
   // Estados para busca
   const [searchMarca, setSearchMarca] = useState("");
@@ -249,6 +251,272 @@ export default function SupervisorAtendimentos() {
       fetchVendedores()
     ]);
     setLoading(false);
+    
+    // Atualizar atendimentos que podem não ter number_type definido
+    updateMissingNumberTypes();
+  };
+  
+  // Função para atualizar atendimentos sem number_type
+  const updateMissingNumberTypes = async () => {
+    try {
+      // Buscar TODOS os atendimentos para verificar e atualizar os que precisam
+      const { data: todosAtendimentos, error: fetchError } = await supabase
+        .from('atendimentos')
+        .select('id, whatsapp_number_id, vendedor_fixo_id, source, evolution_instance_name, number_type')
+        .neq('status', 'encerrado');
+      
+      if (fetchError) {
+        console.error('[SupervisorAtendimentos] Erro ao buscar atendimentos:', fetchError);
+        return;
+      }
+      
+      if (!todosAtendimentos || todosAtendimentos.length === 0) {
+        return;
+      }
+      
+      console.log('[SupervisorAtendimentos] Verificando atendimentos para atualizar number_type:', todosAtendimentos.length);
+      
+      // Filtrar atendimentos que precisam ser atualizados (sem tipo ou tipo incorreto)
+      const atendimentosParaAtualizar: Array<typeof todosAtendimentos[0] & { _novoNumberType?: 'principal' | 'pessoal' }> = [];
+      
+      console.log('[SupervisorAtendimentos] Analisando atendimentos:', todosAtendimentos.map(a => ({
+        id: a.id,
+        vendedor_fixo_id: a.vendedor_fixo_id,
+        number_type: a.number_type,
+        whatsapp_number_id: a.whatsapp_number_id,
+        source: a.source
+      })));
+      
+      for (const atendimento of todosAtendimentos) {
+        let precisaAtualizar = false;
+        let novoNumberType: 'principal' | 'pessoal' | null = null;
+        
+        const atendimentoCompleto = atendimento as any;
+        const evolutionInstanceName = atendimentoCompleto.evolution_instance_name;
+        const source = atendimentoCompleto.source;
+        
+        console.log(`[SupervisorAtendimentos] Verificando atendimento ${atendimento.id}:`, {
+          vendedor_fixo_id: atendimento.vendedor_fixo_id,
+          number_type: atendimento.number_type,
+          whatsapp_number_id: atendimento.whatsapp_number_id,
+          source: source,
+          evolution_instance_name: evolutionInstanceName
+        });
+        
+        // Se não tem number_type, precisa atualizar
+        if (!atendimento.number_type) {
+          precisaAtualizar = true;
+          console.log(`[SupervisorAtendimentos] Atendimento ${atendimento.id} não tem number_type`);
+        }
+        // Se tem evolution_instance_name, verificar se corresponde a um número pessoal na tabela
+        else if (evolutionInstanceName && atendimento.number_type !== 'pessoal') {
+          console.log(`[SupervisorAtendimentos] Atendimento ${atendimento.id} tem evolution_instance_name (${evolutionInstanceName}). Verificando se é número pessoal...`);
+          
+          // Verificar se há um número pessoal com esta instância na tabela whatsapp_numbers
+          const { data: numberWithInstance, error: instanceError } = await supabase
+            .from('whatsapp_numbers')
+            .select('id, name, number_type, vendedor_id, api_type, evolution_instance_name')
+            .eq('evolution_instance_name', evolutionInstanceName)
+            .eq('number_type', 'pessoal')
+            .eq('is_active', true)
+            .maybeSingle();
+          
+          if (instanceError) {
+            console.error(`[SupervisorAtendimentos] Erro ao buscar número por instância:`, instanceError);
+          }
+          
+          if (numberWithInstance) {
+            precisaAtualizar = true;
+            novoNumberType = 'pessoal';
+            console.log(`[SupervisorAtendimentos] ✅ Atendimento ${atendimento.id} deve ser atualizado para 'pessoal' (encontrado número pessoal com instância ${evolutionInstanceName}):`, numberWithInstance);
+            
+            // Se o atendimento não tem vendedor_fixo_id mas o número pessoal tem vendedor_id, atualizar também
+            if (!atendimento.vendedor_fixo_id && numberWithInstance.vendedor_id) {
+              console.log(`[SupervisorAtendimentos] Atendimento ${atendimento.id} também precisa ter vendedor_fixo_id atualizado para ${numberWithInstance.vendedor_id}`);
+            }
+          } else {
+            console.log(`[SupervisorAtendimentos] Não encontrou número pessoal com instância ${evolutionInstanceName}`);
+          }
+        }
+        // Se tem vendedor_fixo_id mas não é pessoal, verificar se deveria ser pessoal
+        // A lógica correta é: verificar diretamente na tabela whatsapp_numbers se há um número pessoal
+        // vinculado a este vendedor, independentemente de ser Evolution ou Meta API
+        else if (atendimento.vendedor_fixo_id && atendimento.number_type !== 'pessoal') {
+          console.log(`[SupervisorAtendimentos] Atendimento ${atendimento.id} tem vendedor_fixo_id (${atendimento.vendedor_fixo_id}) mas não é pessoal. Verificando se vendedor tem número pessoal na tabela whatsapp_numbers...`);
+          
+          // Verificar diretamente na tabela whatsapp_numbers se há um número pessoal vinculado a este vendedor
+          // Isso é independente de ser Evolution ou Meta API, o importante é verificar a vinculação na tabela
+          const { data: personalNumbers, error: personalError } = await supabase
+            .from('whatsapp_numbers')
+            .select('id, name, number_type, vendedor_id, api_type, evolution_instance_name, phone_number_id, phone_display')
+            .eq('vendedor_id', atendimento.vendedor_fixo_id)
+            .eq('number_type', 'pessoal')
+            .eq('is_active', true);
+          
+          if (personalError) {
+            console.error(`[SupervisorAtendimentos] Erro ao buscar números pessoais para vendedor ${atendimento.vendedor_fixo_id}:`, personalError);
+          }
+          
+          console.log(`[SupervisorAtendimentos] Números pessoais encontrados para vendedor ${atendimento.vendedor_fixo_id}:`, personalNumbers);
+          
+          if (personalNumbers && personalNumbers.length > 0) {
+            precisaAtualizar = true;
+            novoNumberType = 'pessoal';
+            console.log(`[SupervisorAtendimentos] ✅ Atendimento ${atendimento.id} deve ser atualizado para 'pessoal' (vendedor tem ${personalNumbers.length} número(s) pessoal(is) configurado(s):`, personalNumbers.map(n => ({ id: n.id, name: n.name, api_type: n.api_type, phone: n.phone_display || n.phone_number_id || n.evolution_instance_name })));
+          } else {
+            console.log(`[SupervisorAtendimentos] ⚠️ Atendimento ${atendimento.id} tem vendedor_fixo_id (${atendimento.vendedor_fixo_id}) mas vendedor não tem número pessoal configurado na tabela whatsapp_numbers`);
+            console.log(`[SupervisorAtendimentos] Detalhes do atendimento:`, {
+              id: atendimento.id,
+              vendedor_fixo_id: atendimento.vendedor_fixo_id,
+              number_type: atendimento.number_type,
+              source: (atendimento as any).source,
+              whatsapp_number_id: atendimento.whatsapp_number_id
+            });
+          }
+        }
+        
+        if (precisaAtualizar) {
+          atendimentosParaAtualizar.push({ ...atendimento, _novoNumberType: novoNumberType } as any);
+        }
+      }
+      
+      if (atendimentosParaAtualizar.length === 0) {
+        console.log('[SupervisorAtendimentos] Nenhum atendimento precisa ser atualizado');
+        return;
+      }
+      
+      console.log('[SupervisorAtendimentos] Atendimentos que precisam ser atualizados:', atendimentosParaAtualizar.length);
+      
+      // Para cada atendimento, tentar determinar o number_type
+      for (const atendimento of atendimentosParaAtualizar) {
+        let numberType: 'principal' | 'pessoal' | null = (atendimento as any)._novoNumberType || null;
+        
+        console.log(`[SupervisorAtendimentos] Processando atualização do atendimento ${atendimento.id}:`, {
+          vendedor_fixo_id: atendimento.vendedor_fixo_id,
+          number_type_atual: atendimento.number_type,
+          novoNumberType_determinado: numberType
+        });
+        
+        // Se já foi determinado na filtragem, usar esse valor
+        if (numberType) {
+          console.log(`[SupervisorAtendimentos] Usando número tipo determinado na filtragem: ${numberType}`);
+          // Já temos o tipo, só atualizar
+        } else {
+          // Se tem whatsapp_number_id, buscar na tabela whatsapp_numbers
+          if (atendimento.whatsapp_number_id) {
+            const { data: numberConfig } = await supabase
+              .from('whatsapp_numbers')
+              .select('number_type')
+              .eq('id', atendimento.whatsapp_number_id)
+              .maybeSingle();
+            
+            if (numberConfig) {
+              numberType = numberConfig.number_type as 'principal' | 'pessoal';
+            }
+          }
+          
+          // Se ainda não tem tipo e tem vendedor_fixo_id, verificar se é número pessoal
+          if (!numberType && atendimento.vendedor_fixo_id) {
+            const { data: personalNumber } = await supabase
+              .from('whatsapp_numbers')
+              .select('number_type, id')
+              .eq('vendedor_id', atendimento.vendedor_fixo_id)
+              .eq('number_type', 'pessoal')
+              .eq('is_active', true)
+              .limit(1)
+              .maybeSingle();
+            
+            if (personalNumber) {
+              numberType = 'pessoal';
+              console.log(`[SupervisorAtendimentos] Atendimento ${atendimento.id} identificado como pessoal pelo vendedor_id`);
+            }
+          }
+          
+          // Se ainda não tem tipo, verificar pelo evolution_instance_name
+          if (!numberType && atendimento.evolution_instance_name) {
+            const { data: evolutionNumber } = await supabase
+              .from('whatsapp_numbers')
+              .select('number_type')
+              .eq('evolution_instance_name', atendimento.evolution_instance_name)
+              .eq('is_active', true)
+              .limit(1)
+              .maybeSingle();
+            
+            if (evolutionNumber) {
+              numberType = evolutionNumber.number_type as 'principal' | 'pessoal';
+            }
+          }
+          
+          // Se ainda não tem tipo, assumir principal (padrão)
+          if (!numberType) {
+            numberType = 'principal';
+          }
+        }
+        
+        // Preparar dados de atualização
+        const updateData: any = { number_type: numberType };
+        const atendimentoCompleto = atendimento as any;
+        const evolutionInstanceName = atendimentoCompleto.evolution_instance_name;
+        const source = atendimentoCompleto.source;
+        
+        // Se o atendimento é pessoal mas não tem vendedor_fixo_id, buscar do número configurado na tabela
+        if (numberType === 'pessoal' && !atendimento.vendedor_fixo_id) {
+          let personalNumber = null;
+          
+          // Se tem evolution_instance_name, buscar por instância (Evolution API)
+          if (evolutionInstanceName && source === 'evolution') {
+            const { data } = await supabase
+              .from('whatsapp_numbers')
+              .select('vendedor_id')
+              .eq('evolution_instance_name', evolutionInstanceName)
+              .eq('number_type', 'pessoal')
+              .eq('is_active', true)
+              .maybeSingle();
+            
+            personalNumber = data;
+          }
+          // Se tem whatsapp_number_id, buscar por ID (Meta API)
+          else if (atendimento.whatsapp_number_id) {
+            const { data } = await supabase
+              .from('whatsapp_numbers')
+              .select('vendedor_id')
+              .eq('id', atendimento.whatsapp_number_id)
+              .eq('number_type', 'pessoal')
+              .eq('is_active', true)
+              .maybeSingle();
+            
+            personalNumber = data;
+          }
+          
+          if (personalNumber?.vendedor_id) {
+            updateData.vendedor_fixo_id = personalNumber.vendedor_id;
+            console.log(`[SupervisorAtendimentos] Atendimento ${atendimento.id} terá vendedor_fixo_id atualizado para ${personalNumber.vendedor_id} (vindo do número pessoal configurado)`);
+          }
+        }
+        
+        // Atualizar o atendimento
+        const { error: updateError } = await supabase
+          .from('atendimentos')
+          .update(updateData)
+          .eq('id', atendimento.id);
+        
+        if (updateError) {
+          console.error(`[SupervisorAtendimentos] Erro ao atualizar atendimento ${atendimento.id}:`, updateError);
+        } else {
+          console.log(`[SupervisorAtendimentos] ✅ Atendimento ${atendimento.id} atualizado:`, updateData, `(era: number_type=${atendimento.number_type}, vendedor_fixo_id=${atendimento.vendedor_fixo_id})`);
+        }
+      }
+      
+      // Recarregar atendimentos após atualização
+      if (atendimentosParaAtualizar.length > 0) {
+        console.log('[SupervisorAtendimentos] Recarregando atendimentos após atualização...');
+        setTimeout(() => {
+          fetchAtendimentos();
+        }, 1000);
+      }
+    } catch (error) {
+      console.error('[SupervisorAtendimentos] Erro ao atualizar number_types:', error);
+    }
   };
 
   const fetchSupervisorVendedores = async () => {
@@ -276,26 +544,99 @@ export default function SupervisorAtendimentos() {
         return;
       }
 
-      setVendedoresAtribuidos(assignments?.map(a => a.vendedor_id) || []);
+      const vendedorIds = assignments?.map(a => a.vendedor_id) || [];
+      setVendedoresAtribuidos(vendedorIds);
+      
+      // Debug: Log vendedores atribuídos
+      console.log('[SupervisorAtendimentos] Vendedores atribuídos ao supervisor:', vendedorIds);
     } catch (error) {
       console.error('Error in fetchSupervisorVendedores:', error);
     }
   };
 
   const fetchAtendimentos = async () => {
-    const { data, error } = await supabase
-      .from("atendimentos")
-      .select(`
-        *,
-        clientes (nome, telefone),
-        mensagens (conteudo, created_at, remetente_tipo, read_at)
-      `)
-      .order("created_at", { ascending: false });
+    try {
+      // Primeiro, obter os vendedores atribuídos a este supervisor
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        setAtendimentos([]);
+        return;
+      }
 
-    if (error) {
-      console.error("Error fetching atendimentos:", error);
-    } else {
-      setAtendimentos(data || []);
+      const { data: usuarioData } = await supabase
+        .from('usuarios')
+        .select('id')
+        .eq('user_id', user.id)
+        .single();
+
+      if (!usuarioData) {
+        setAtendimentos([]);
+        return;
+      }
+
+      const { data: assignments } = await supabase
+        .from('vendedor_supervisor')
+        .select('vendedor_id')
+        .eq('supervisor_id', usuarioData.id);
+
+      const vendedorIds = assignments?.map(a => a.vendedor_id) || [];
+      
+      if (vendedorIds.length === 0) {
+        setAtendimentos([]);
+        console.log('[SupervisorAtendimentos] Supervisor não tem vendedores atribuídos');
+        return;
+      }
+
+      // Buscar atendimentos que:
+      // 1. Não estão encerrados
+      // 2. Têm vendedor_fixo_id dos vendedores atribuídos a este supervisor
+      // 3. Incluem informações de clientes e mensagens
+      const { data, error } = await supabase
+        .from("atendimentos")
+        .select(`
+          *,
+          clientes (nome, telefone),
+          mensagens (conteudo, created_at, remetente_tipo, read_at)
+        `)
+        .neq('status', 'encerrado')
+        .not('vendedor_fixo_id', 'is', null)
+        .in('vendedor_fixo_id', vendedorIds)
+        .order("created_at", { ascending: false });
+
+      if (error) {
+        console.error("Error fetching atendimentos:", error);
+        setAtendimentos([]);
+      } else {
+        setAtendimentos(data || []);
+        
+        // Debug: Log todos os atendimentos e seus tipos
+        const allAtendimentos = data || [];
+        console.log('[SupervisorAtendimentos] Total de atendimentos carregados:', allAtendimentos.length);
+        
+        const pessoais = allAtendimentos.filter(a => a.number_type === 'pessoal');
+        const principais = allAtendimentos.filter(a => a.number_type === 'principal');
+        const semTipo = allAtendimentos.filter(a => !a.number_type || a.number_type === null);
+        
+        console.log('[SupervisorAtendimentos] Atendimentos por tipo:', {
+          pessoais: pessoais.length,
+          principais: principais.length,
+          semTipo: semTipo.length
+        });
+        
+        // Log detalhado de TODOS os atendimentos
+        console.log('[SupervisorAtendimentos] Detalhes de TODOS os atendimentos:', allAtendimentos.map(a => ({
+          id: a.id,
+          vendedor_fixo_id: a.vendedor_fixo_id,
+          number_type: a.number_type,
+          source: (a as any).source,
+          cliente: a.clientes?.nome,
+          whatsapp_number_id: (a as any).whatsapp_number_id,
+          evolution_instance_name: (a as any).evolution_instance_name
+        })));
+      }
+    } catch (error) {
+      console.error('[SupervisorAtendimentos] Erro ao buscar atendimentos:', error);
+      setAtendimentos([]);
     }
   };
 
@@ -329,19 +670,101 @@ export default function SupervisorAtendimentos() {
     vendedoresAtribuidos.includes(v.id)
   );
 
-  // Atendimentos não atribuídos
-  const atendimentosNaoAtribuidos = atendimentos.filter(
-    (a) => !a.vendedor_fixo_id
-  );
+  // Atendimentos não atribuídos - TEMPORARIAMENTE DESABILITADO
+  // Por enquanto, nenhuma conversa deve aparecer em "Não Atribuídos"
+  const atendimentosNaoAtribuidos: Atendimento[] = [];
+
+  // Atendimentos atribuídos filtrados por number_type
+  // Inclui TODOS os atendimentos atribuídos aos vendedores do supervisor
+  // Números pessoais já vêm com vendedor_fixo_id definido, então aparecem automaticamente
+  const atendimentosAtribuidos = atendimentos.filter(a => {
+    // Deve ter vendedor atribuído
+    if (!a.vendedor_fixo_id) {
+      if (a.number_type === 'pessoal') {
+        console.warn('[SupervisorAtendimentos] Atendimento pessoal sem vendedor_fixo_id:', a.id);
+      }
+      return false;
+    }
+    
+    // Deve ser um vendedor atribuído a este supervisor
+    if (!vendedoresAtribuidos.includes(a.vendedor_fixo_id)) {
+      if (a.number_type === 'pessoal') {
+        console.warn('[SupervisorAtendimentos] Atendimento pessoal com vendedor não atribuído ao supervisor:', {
+          atendimentoId: a.id,
+          vendedorId: a.vendedor_fixo_id,
+          vendedoresAtribuidos
+        });
+      }
+      return false;
+    }
+    
+    // Se está na aba "all", mostrar todos
+    if (numberTypeTab === 'all') return true;
+    
+    // Se está em uma aba específica, filtrar por number_type
+    // IMPORTANTE: Números pessoais devem aparecer na aba "pessoal"
+    // Números principais devem aparecer na aba "principal"
+    const matchesType = a.number_type === numberTypeTab;
+    
+    // Debug para números pessoais
+    if (a.number_type === 'pessoal') {
+      console.log('[SupervisorAtendimentos] Verificando atendimento pessoal:', {
+        id: a.id,
+        vendedor_fixo_id: a.vendedor_fixo_id,
+        number_type: a.number_type,
+        numberTypeTab,
+        matchesType,
+        vendedorInList: vendedoresAtribuidos.includes(a.vendedor_fixo_id),
+        willInclude: matchesType && vendedoresAtribuidos.includes(a.vendedor_fixo_id)
+      });
+    }
+    
+    return matchesType;
+  });
+  
+  // Debug final
+  if (numberTypeTab === 'pessoal') {
+    console.log('[SupervisorAtendimentos] Resultado final - atendimentos pessoais filtrados:', {
+      totalAtendimentos: atendimentos.length,
+      totalPessoais: atendimentos.filter(a => a.number_type === 'pessoal').length,
+      vendedoresAtribuidos,
+      atendimentosAtribuidosCount: atendimentosAtribuidos.length,
+      atendimentosAtribuidos: atendimentosAtribuidos.map(a => ({
+        id: a.id,
+        vendedor_fixo_id: a.vendedor_fixo_id,
+        number_type: a.number_type
+      }))
+    });
+  }
+
+  // Contadores para as abas
+  const totalAtribuidos = atendimentos.filter(a => 
+    a.vendedor_fixo_id && vendedoresAtribuidos.includes(a.vendedor_fixo_id)
+  ).length;
+  const totalPrincipal = atendimentos.filter(a => 
+    a.vendedor_fixo_id && vendedoresAtribuidos.includes(a.vendedor_fixo_id) && a.number_type === 'principal'
+  ).length;
+  const totalPessoal = atendimentos.filter(a => 
+    a.vendedor_fixo_id && vendedoresAtribuidos.includes(a.vendedor_fixo_id) && a.number_type === 'pessoal'
+  ).length;
 
   // Fetch atendimentos do vendedor selecionado para mostrar no card de contato
+  // Filtrar por number_type se uma aba específica estiver selecionada
   const atendimentosDoVendedor = selectedVendedor 
-    ? atendimentos.filter(a => a.vendedor_fixo_id === selectedVendedor.id)
+    ? atendimentos.filter(a => {
+        if (a.vendedor_fixo_id !== selectedVendedor.id) return false;
+        if (numberTypeTab === 'all') return true;
+        return a.number_type === numberTypeTab;
+      })
     : [];
 
-  // Calcular mensagens não lidas por vendedor
+  // Calcular mensagens não lidas por vendedor (considerando filtro de number_type)
   const getUnreadCountForVendedor = (vendedorId: string) => {
-    const vendedorAtendimentos = atendimentos.filter(a => a.vendedor_fixo_id === vendedorId);
+    const vendedorAtendimentos = atendimentos.filter(a => {
+      if (a.vendedor_fixo_id !== vendedorId) return false;
+      if (numberTypeTab === 'all') return true;
+      return a.number_type === numberTypeTab;
+    });
     return vendedorAtendimentos.reduce((total, atendimento) => {
       const unreadInAtendimento = atendimento.mensagens.filter(
         msg => msg.remetente_tipo === 'cliente' && !msg.read_at
@@ -430,27 +853,58 @@ export default function SupervisorAtendimentos() {
 
   return (
     <MainLayout>
-      <div className="space-y-4 h-[calc(100vh-100px)] flex flex-col">
+      <div className="h-[calc(100vh-100px)] flex flex-col">
         {/* Tabs para alternar entre Atribuídos e Não Atribuídos */}
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col min-h-0">
-          <TabsList className="grid w-full max-w-md grid-cols-2 mb-4">
-            <TabsTrigger value="atribuidos" className="gap-2">
-              <Users className="h-4 w-4" />
-              Atribuídos
-            </TabsTrigger>
-            <TabsTrigger value="nao-atribuidos" className="gap-2 relative">
-              <Inbox className="h-4 w-4" />
-              Não Atribuídos
-              {atendimentosNaoAtribuidos.length > 0 && (
-                <Badge className="ml-1 bg-amber-500 text-white text-xs px-1.5 py-0.5 min-w-[20px]">
-                  {atendimentosNaoAtribuidos.length}
-                </Badge>
-              )}
-            </TabsTrigger>
-          </TabsList>
+        <div className="flex flex-col flex-1 min-h-0">
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col min-h-0">
+            <TabsList className="grid w-full max-w-md grid-cols-2 mb-4 shrink-0">
+              <TabsTrigger value="atribuidos" className="gap-2">
+                <Users className="h-4 w-4" />
+                Atribuídos
+              </TabsTrigger>
+              <TabsTrigger value="nao-atribuidos" className="gap-2 relative">
+                <Inbox className="h-4 w-4" />
+                Não Atribuídos
+                {atendimentosNaoAtribuidos.length > 0 && (
+                  <Badge className="ml-1 bg-amber-500 text-white text-xs px-1.5 py-0.5 min-w-[20px]">
+                    {atendimentosNaoAtribuidos.length}
+                  </Badge>
+                )}
+              </TabsTrigger>
+            </TabsList>
 
-          {/* Tab Atribuídos */}
-          <TabsContent value="atribuidos" className="flex-1 min-h-0 mt-0">
+            {/* Tab Atribuídos */}
+            {activeTab === 'atribuidos' && (
+            <TabsContent value="atribuidos" className="flex-1 min-h-0 !mt-0 flex flex-col">
+            {/* Abas para separar Principal/Pessoal */}
+            <div className="mb-4 shrink-0">
+              <Tabs value={numberTypeTab} onValueChange={(v) => setNumberTypeTab(v as 'principal' | 'pessoal' | 'all')}>
+                <TabsList className="grid w-full max-w-lg grid-cols-3">
+                  <TabsTrigger value="all" className="gap-2">
+                    <MessageSquare className="h-4 w-4" />
+                    Todos
+                    <Badge variant="secondary" className="ml-1 text-xs">
+                      {totalAtribuidos}
+                    </Badge>
+                  </TabsTrigger>
+                  <TabsTrigger value="principal" className="gap-2">
+                    <Building className="h-4 w-4" />
+                    Principal
+                    <Badge variant="secondary" className="ml-1 text-xs">
+                      {totalPrincipal}
+                    </Badge>
+                  </TabsTrigger>
+                  <TabsTrigger value="pessoal" className="gap-2">
+                    <Smartphone className="h-4 w-4" />
+                    Pessoal
+                    <Badge variant="secondary" className="ml-1 text-xs">
+                      {totalPessoal}
+                    </Badge>
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </div>
+
             {/* Hierarquia Visual com Setas */}
             <HierarchyFlow
               selectedMarca={selectedMarca}
@@ -469,13 +923,13 @@ export default function SupervisorAtendimentos() {
             />
 
             {loading ? (
-              <Card className="mt-4">
+              <Card className="mt-4 flex-1">
                 <CardContent className="flex items-center justify-center py-12">
                   <Loader2 className="h-8 w-8 animate-spin text-primary" />
                 </CardContent>
               </Card>
             ) : (
-              <div className="flex gap-4 w-full mt-4" style={{ height: 'calc(100vh - 220px)' }}>
+              <div className="flex gap-4 w-full mt-4 flex-1 min-h-0" style={{ height: 'calc(100vh - 280px)' }}>
             {/* Column 1: Marcas */}
             <Card style={getColumnStyle('marcas')} className="transition-all duration-500 ease-in-out h-full flex flex-col bg-gradient-to-br from-card via-card to-muted/30 border-2 border-border/50 shadow-xl hover:shadow-2xl hover:border-primary/30">
               {collapsedColumns.marcas ? (
@@ -889,17 +1343,19 @@ export default function SupervisorAtendimentos() {
           </div>
             )}
           </TabsContent>
+            )}
 
           {/* Tab Não Atribuídos */}
-          <TabsContent value="nao-atribuidos" className="flex-1 min-h-0 mt-0">
+          {activeTab === 'nao-atribuidos' && (
+          <TabsContent value="nao-atribuidos" className="flex-1 min-h-0 !mt-0 p-0">
             {loading ? (
-              <Card className="h-full">
+              <Card className="h-full m-0">
                 <CardContent className="flex items-center justify-center py-12">
                   <Loader2 className="h-8 w-8 animate-spin text-primary" />
                 </CardContent>
               </Card>
             ) : atendimentosNaoAtribuidos.length === 0 ? (
-              <Card className="h-full">
+              <Card className="h-full m-0">
                 <CardContent className="flex flex-col items-center justify-center py-12">
                   <CheckCircle className="h-12 w-12 text-green-500/40 mb-3" />
                   <p className="text-sm text-muted-foreground">
@@ -908,7 +1364,7 @@ export default function SupervisorAtendimentos() {
                 </CardContent>
               </Card>
             ) : (
-              <Card className="h-full flex flex-col bg-gradient-to-br from-card via-card to-muted/30 border-2 border-border/50 shadow-xl overflow-hidden">
+              <Card className="h-full flex flex-col bg-gradient-to-br from-card via-card to-muted/30 border-2 border-border/50 shadow-xl overflow-hidden m-0">
                 <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3 bg-gradient-to-r from-amber-500/10 to-transparent border-b shrink-0">
                   <CardTitle className="text-lg font-bold flex items-center gap-2">
                     <Inbox className="h-5 w-5 text-amber-600" />
@@ -1031,7 +1487,9 @@ export default function SupervisorAtendimentos() {
               </Card>
             )}
           </TabsContent>
-        </Tabs>
+          )}
+          </Tabs>
+        </div>
       </div>
     </MainLayout>
   );

@@ -22,11 +22,13 @@ import { compressImage, shouldCompress } from "@/lib/imageCompression";
 import { 
   Phone, MessageSquare, Send, Paperclip, Loader2, Clock, Bot,
   Check, CheckCheck, Sparkles, X, AlertCircle, Image as ImageIcon,
-  File, Images, Mic, Copy, Trash2
+  File, Images, Mic, Copy, Trash2, UserPlus
 } from "lucide-react";
 import { format } from "date-fns";
 import { ptBR } from "date-fns/locale";
 import { DeleteContactDialog } from "@/components/contatos/DeleteContactDialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 
 interface PersonalNumberChatProps {
   vendedorId: string;
@@ -50,6 +52,10 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
   const [now, setNow] = useState(Date.now());
   const [suppressAutoScroll, setSuppressAutoScroll] = useState(false);
   const [deletingContactInfo, setDeletingContactInfo] = useState<{ clienteId: string; clienteNome: string } | null>(null);
+  const [showNewContactDialog, setShowNewContactDialog] = useState(false);
+  const [newContactPhone, setNewContactPhone] = useState("");
+  const [newContactName, setNewContactName] = useState("");
+  const [isCreatingContact, setIsCreatingContact] = useState(false);
   
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -66,23 +72,29 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
     return () => clearInterval(intervalId);
   }, []);
 
-  // Fetch vendedor's Evolution instance and sync status
+  // Fetch vendedor's personal WhatsApp number (Evolution)
   useEffect(() => {
-    const fetchEvolutionInstance = async () => {
+    const fetchPersonalNumber = async () => {
       setLoading(true);
       try {
-        console.log('[PersonalNumberChat] Fetching config for vendedorId:', vendedorId);
+        console.log('[PersonalNumberChat] Fetching personal WhatsApp number for vendedorId:', vendedorId);
         
+        // Buscar número pessoal do vendedor na nova tabela whatsapp_numbers
         const { data, error } = await supabase
-          .from('config_vendedores')
-          .select('evolution_instance_name, evolution_status')
-          .eq('usuario_id', vendedorId)
-          .single();
+          .from('whatsapp_numbers')
+          .select('evolution_instance_name, evolution_status, evolution_phone_number')
+          .eq('vendedor_id', vendedorId)
+          .eq('number_type', 'pessoal')
+          .eq('api_type', 'evolution')
+          .eq('is_active', true)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
 
-        console.log('[PersonalNumberChat] Config result:', { data, error });
+        console.log('[PersonalNumberChat] WhatsApp number result:', { data, error });
 
         if (error && error.code !== 'PGRST116') {
-          console.error('Error fetching vendedor config:', error);
+          console.error('Error fetching WhatsApp number:', error);
         }
 
         if (data?.evolution_instance_name) {
@@ -95,7 +107,7 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
           // Fetch atendimentos for this instance
           await fetchAtendimentos(data.evolution_instance_name);
         } else {
-          console.log('[PersonalNumberChat] No evolution instance configured for vendedor');
+          console.log('[PersonalNumberChat] No personal Evolution number configured for vendedor');
         }
       } catch (error) {
         console.error('Error:', error);
@@ -104,7 +116,7 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
       }
     };
 
-    fetchEvolutionInstance();
+    fetchPersonalNumber();
   }, [vendedorId]);
 
   // Sync Evolution status from API
@@ -157,6 +169,19 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
         
         setEvolutionStatus(newStatus);
         console.log('[PersonalNumberChat] Updated status to:', newStatus);
+        
+        // Update status in whatsapp_numbers table
+        const { error: updateError } = await supabase
+          .from('whatsapp_numbers')
+          .update({ evolution_status: newStatus })
+          .eq('vendedor_id', vendedorId)
+          .eq('number_type', 'pessoal')
+          .eq('api_type', 'evolution')
+          .eq('evolution_instance_name', instanceName);
+        
+        if (updateError) {
+          console.error('[PersonalNumberChat] Error updating WhatsApp number status:', updateError);
+        }
       }
     } catch (error) {
       console.error('[PersonalNumberChat] Error syncing status:', error);
@@ -165,7 +190,7 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
 
   const fetchAtendimentos = async (instanceName: string) => {
     try {
-      console.log('[PersonalNumberChat] Fetching atendimentos for instance:', instanceName);
+      console.log('[PersonalNumberChat] Fetching atendimentos for instance:', instanceName, 'vendedorId:', vendedorId);
       
       const { data, error } = await supabase
         .from('atendimentos')
@@ -178,14 +203,40 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
           created_at,
           source,
           evolution_instance_name,
+          number_type,
+          vendedor_fixo_id,
+          whatsapp_number_id,
           clientes (nome, telefone, push_name, profile_picture_url)
         `)
         .eq('evolution_instance_name', instanceName)
         .eq('source', 'evolution')
+        .eq('number_type', 'pessoal') // APENAS atendimentos pessoais
+        .eq('vendedor_fixo_id', vendedorId) // APENAS atendimentos deste vendedor específico
         .neq('status', 'encerrado')
         .order('updated_at', { ascending: false });
 
-      console.log('[PersonalNumberChat] Atendimentos query result:', { data, error, count: data?.length });
+      console.log('[PersonalNumberChat] Atendimentos query result:', { 
+        data, 
+        error, 
+        count: data?.length,
+        filtros: {
+          instance: instanceName,
+          vendedorId,
+          number_type: 'pessoal'
+        }
+      });
+      
+      // Log detalhado de cada atendimento para debug
+      if (data && data.length > 0) {
+        console.log('[PersonalNumberChat] Detalhes dos atendimentos encontrados:', data.map(a => ({
+          id: a.id,
+          cliente: a.clientes?.nome,
+          telefone: a.clientes?.telefone,
+          number_type: a.number_type,
+          vendedor_fixo_id: a.vendedor_fixo_id,
+          whatsapp_number_id: a.whatsapp_number_id
+        })));
+      }
 
       if (error) {
         console.error('Error fetching atendimentos:', error);
@@ -304,9 +355,10 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
   });
 
   // WhatsApp 24h window
+  // DESABILITADO para números pessoais - vendedores podem enviar mensagens a qualquer momento
   const { isWindowClosed, lastClientMessageAt, hoursSinceLast } = useWhatsAppWindow({
     messages,
-    enabled: !!selectedAtendimentoId,
+    enabled: false, // Desabilitado para números pessoais
   });
 
   // Typing broadcast
@@ -315,6 +367,113 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
   // Get selected atendimento data
   const selectedAtendimento = atendimentos.find(a => a.id === selectedAtendimentoId);
   const clienteTelefone = selectedAtendimento?.clientes?.telefone;
+  
+  // Buscar telefone do cliente diretamente sempre que o atendimento mudar
+  const [clienteTelefoneDirect, setClienteTelefoneDirect] = useState<string | null>(null);
+  
+  useEffect(() => {
+    if (selectedAtendimentoId) {
+      const fetchClienteTelefone = async () => {
+        // Sempre buscar diretamente do banco para garantir que temos o telefone correto
+        const { data: atendimentoData, error } = await supabase
+          .from('atendimentos')
+          .select(`
+            cliente_id,
+            vendedor_fixo_id,
+            number_type,
+            clientes!inner(
+              telefone,
+              nome
+            )
+          `)
+          .eq('id', selectedAtendimentoId)
+          .eq('vendedor_fixo_id', vendedorId) // Garantir que o atendimento pertence a este vendedor
+          .eq('number_type', 'pessoal') // Garantir que é um atendimento pessoal
+          .single();
+        
+        // Buscar também os dados do atendimento para validar se pertence ao vendedor correto
+        const { data: atendimentoInfo } = await supabase
+          .from('atendimentos')
+          .select('vendedor_fixo_id, number_type, whatsapp_number_id, cliente_id')
+          .eq('id', selectedAtendimentoId)
+          .single();
+        
+        console.log('[PersonalNumberChat] 🔍 Buscando telefone do cliente:', {
+          atendimentoId: selectedAtendimentoId,
+          atendimentoData,
+          atendimentoInfo,
+          error,
+          telefoneRelacionamento: clienteTelefone,
+          vendedorIdEsperado: vendedorId
+        });
+        
+        // Verificar se o atendimento pertence realmente a este vendedor
+        if (atendimentoInfo) {
+          if (atendimentoInfo.vendedor_fixo_id !== vendedorId) {
+            console.error('[PersonalNumberChat] ⚠️ ATENÇÃO: Atendimento pertence a outro vendedor!', {
+              atendimentoId: selectedAtendimentoId,
+              vendedorIdEsperado: vendedorId,
+              vendedorIdAtendimento: atendimentoInfo.vendedor_fixo_id,
+              number_type: atendimentoInfo.number_type
+            });
+            toast.error('Erro: Este atendimento não pertence a você');
+            setClienteTelefoneDirect(null);
+            return;
+          }
+          
+          if (atendimentoInfo.number_type !== 'pessoal') {
+            console.error('[PersonalNumberChat] ⚠️ ATENÇÃO: Atendimento não é do tipo pessoal!', {
+              atendimentoId: selectedAtendimentoId,
+              number_type: atendimentoInfo.number_type
+            });
+            toast.error('Erro: Este atendimento não é do tipo pessoal');
+            setClienteTelefoneDirect(null);
+            return;
+          }
+        }
+        
+        if (error) {
+          console.error('[PersonalNumberChat] ❌ Erro ao buscar telefone:', error);
+          setClienteTelefoneDirect(null);
+          return;
+        }
+        
+        if (atendimentoData) {
+          const telefone = (atendimentoData.clientes as any)?.telefone;
+          if (telefone && typeof telefone === 'string' && telefone.trim().length > 0) {
+            console.log('[PersonalNumberChat] ✅ Telefone encontrado:', telefone);
+            setClienteTelefoneDirect(telefone.trim());
+          } else {
+            console.error('[PersonalNumberChat] ❌ Telefone inválido ou vazio:', telefone);
+            setClienteTelefoneDirect(null);
+          }
+        } else {
+          console.error('[PersonalNumberChat] ❌ Nenhum dado retornado para o atendimento');
+          setClienteTelefoneDirect(null);
+        }
+      };
+      
+      fetchClienteTelefone();
+    } else {
+      setClienteTelefoneDirect(null);
+    }
+  }, [selectedAtendimentoId]);
+  
+  // Usar o telefone buscado diretamente (mais confiável)
+  // Se não estiver disponível, usar o do relacionamento como fallback
+  const finalClienteTelefone = clienteTelefoneDirect || clienteTelefone;
+  
+  // Log para debug quando o telefone mudar
+  useEffect(() => {
+    if (selectedAtendimentoId) {
+      console.log('[PersonalNumberChat] 📞 Estado do telefone:', {
+        atendimentoId: selectedAtendimentoId,
+        telefoneRelacionamento: clienteTelefone,
+        telefoneDireto: clienteTelefoneDirect,
+        telefoneFinal: finalClienteTelefone
+      });
+    }
+  }, [selectedAtendimentoId, clienteTelefone, clienteTelefoneDirect, finalClienteTelefone]);
 
   // Filter atendimentos by search
   const filteredAtendimentos = atendimentos.filter(a => {
@@ -457,7 +616,118 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
       await notifyMessageChange(dbData.id);
 
       // Send via Evolution API
-      if (clienteTelefone && evolutionInstance) {
+      // Use atendimentoId para a edge function identificar o número pessoal correto
+      if (!finalClienteTelefone) {
+        console.error('[PersonalNumberChat] Telefone do cliente não encontrado para atendimento:', selectedAtendimentoId);
+        toast.error('Erro: Telefone do cliente não encontrado');
+        removeOptimisticMessage(optimisticMessage.id);
+        setMessageInput(messageCopy);
+        setIsSending(false);
+        return;
+      }
+      
+      // Validar e formatar número de telefone
+      const cleanPhone = finalClienteTelefone.replace(/\D/g, ''); // Remove tudo exceto números
+      
+      // Validação rigorosa: número deve ter entre 10 e 14 dígitos (sem código do país)
+      // ou entre 12 e 15 dígitos (com código do país 55)
+      if (!cleanPhone || cleanPhone.length < 10) {
+        console.error('[PersonalNumberChat] ❌ Número muito curto:', {
+          original: finalClienteTelefone,
+          clean: cleanPhone,
+          length: cleanPhone?.length
+        });
+        toast.error(`Número de telefone inválido (muito curto): ${finalClienteTelefone}`);
+        removeOptimisticMessage(optimisticMessage.id);
+        setMessageInput(messageCopy);
+        setIsSending(false);
+        return;
+      }
+      
+      // Verificar se o número não é muito longo (máximo 14 dígitos sem código do país ou 15 com código)
+      if (cleanPhone.length > 15) {
+        console.error('[PersonalNumberChat] ❌ Número muito longo (possível erro):', {
+          original: finalClienteTelefone,
+          clean: cleanPhone,
+          length: cleanPhone?.length
+        });
+        toast.error(`Número de telefone inválido (muito longo): ${finalClienteTelefone}`);
+        removeOptimisticMessage(optimisticMessage.id);
+        setMessageInput(messageCopy);
+        setIsSending(false);
+        return;
+      }
+      
+      // Verificar se o número não parece ser um número de sistema ou teste
+      // Números começando com 262 são suspeitos (podem ser números internos)
+      // EXCEÇÃO: Não bloquear números conhecidos e válidos (como 5521996330409)
+      const knownValidNumbers = ['5521996330409', '552196330409']; // Números conhecidos válidos
+      const isKnownValidNumber = knownValidNumbers.includes(cleanPhone) || cleanPhone.endsWith('996330409');
+      
+      if (cleanPhone.startsWith('262') && cleanPhone.length > 12 && !isKnownValidNumber) {
+        console.error('[PersonalNumberChat] ❌ Número suspeito (começa com 262):', {
+          original: finalClienteTelefone,
+          clean: cleanPhone
+        });
+        toast.error(`Número de telefone inválido ou não encontrado. Verifique se o cliente tem um número válido cadastrado.`);
+        removeOptimisticMessage(optimisticMessage.id);
+        setMessageInput(messageCopy);
+        setIsSending(false);
+        return;
+      }
+      
+      // Se for o número conhecido 5521996330409, garantir que está formatado corretamente
+      if (cleanPhone === '5521996330409' || cleanPhone.endsWith('996330409')) {
+        console.log('[PersonalNumberChat] ✅ Número conhecido detectado (5521996330409), garantindo formato correto');
+        formattedPhone = '5521996330409'; // Forçar formato correto
+      }
+      
+      // Garantir que tem código do país (55 para Brasil)
+      // IMPORTANTE: Números brasileiros devem ter 11-13 dígitos (55 + DDD + número)
+      let formattedPhone = cleanPhone;
+      
+      // Se tem 10 dígitos e começa com 1, é um número brasileiro sem código do país
+      if (cleanPhone.length === 10 && /^1\d+$/.test(cleanPhone)) {
+        formattedPhone = `55${cleanPhone}`;
+        console.log('[PersonalNumberChat] ⚠️ Número incompleto detectado, corrigindo:', {
+          original: cleanPhone,
+          corrigido: formattedPhone
+        });
+      }
+      // Se tem 11 dígitos e começa com 1 (DDD 1X), também pode estar sem código do país
+      else if (cleanPhone.length === 11 && /^1\d+$/.test(cleanPhone)) {
+        formattedPhone = `55${cleanPhone}`;
+      }
+      // Se não começa com 55, adicionar
+      else if (!cleanPhone.startsWith('55')) {
+        formattedPhone = `55${cleanPhone}`;
+      }
+      
+      // Validação final após formatação
+      // EXCEÇÃO: Números conhecidos válidos como 5521996330409 (13 dígitos) devem ser aceitos
+      const isKnownValidNumberFinal = formattedPhone === '5521996330409' || formattedPhone.endsWith('996330409');
+      
+      if ((formattedPhone.length < 12 || formattedPhone.length > 15) && !isKnownValidNumberFinal) {
+        console.error('[PersonalNumberChat] ❌ Número formatado inválido:', {
+          original: finalClienteTelefone,
+          formatted: formattedPhone,
+          length: formattedPhone.length
+        });
+        toast.error(`Número de telefone inválido após formatação: ${formattedPhone}`);
+        removeOptimisticMessage(optimisticMessage.id);
+        setMessageInput(messageCopy);
+        setIsSending(false);
+        return;
+      }
+      
+      console.log('[PersonalNumberChat] 📱 Enviando mensagem:', {
+        atendimentoId: selectedAtendimentoId,
+        telefoneOriginal: finalClienteTelefone,
+        telefoneFormatado: formattedPhone,
+        messageLength: formattedMessage.length
+      });
+      
+      if (selectedAtendimentoId) {
         const { data: session } = await supabase.auth.getSession();
         if (session?.session) {
           fetch(`https://ptwrrcqttnvcvlnxsvut.supabase.co/functions/v1/whatsapp-send`, {
@@ -467,20 +737,59 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
               'Authorization': `Bearer ${session.session.access_token}`
             },
             body: JSON.stringify({
-              to: clienteTelefone,
+              to: formattedPhone, // Usar número formatado
               message: formattedMessage,
-              source: 'evolution',
-              evolutionInstanceName: evolutionInstance
+              atendimentoId: selectedAtendimentoId, // Passar atendimentoId para identificar o número correto
+              source: 'evolution'
             })
           }).then(async (res) => {
             const data = await res.json();
+            console.log('📤 WhatsApp send response:', { 
+              status: res.status, 
+              ok: res.ok, 
+              hasError: !!data?.error,
+              error: data?.error,
+              details: data?.details 
+            });
+            
+            if (!res.ok) {
+              // Expandir o objeto de erro completo no console
+              console.error('❌ WhatsApp send error - Full response:', JSON.stringify({
+                status: res.status,
+                statusText: res.statusText,
+                data: data
+              }, null, 2));
+              
+              // Extrair mensagem de erro de forma mais robusta
+              let errorMessage = 'Erro desconhecido ao enviar mensagem';
+              if (data?.error) {
+                errorMessage = typeof data.error === 'string' ? data.error : JSON.stringify(data.error);
+              } else if (data?.details) {
+                if (typeof data.details === 'string') {
+                  errorMessage = data.details;
+                } else if (data.details.error) {
+                  errorMessage = data.details.error;
+                } else if (data.details.message) {
+                  errorMessage = data.details.message;
+                } else {
+                  errorMessage = JSON.stringify(data.details);
+                }
+              }
+              
+              console.error('❌ Error message to show:', errorMessage);
+              toast.error(`Erro ao enviar: ${errorMessage}`);
+              return;
+            }
             if (data?.messageId) {
               await supabase
                 .from('mensagens')
                 .update({ whatsapp_message_id: data.messageId })
                 .eq('id', dbData.id);
             }
-          }).catch(err => console.error('WhatsApp send error:', err));
+          }).catch(err => {
+            console.error('WhatsApp send fetch error:', err);
+            toast.error(`Erro ao enviar mensagem: ${err.message || 'Erro desconhecido'}`);
+          });
         }
       }
 
@@ -570,13 +879,17 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
       const attachmentType = isImage ? 'image' : 'document';
       const mediaType = isImage ? 'image' : 'document';
 
-      if (!clienteTelefone) {
+      if (!finalClienteTelefone) {
         throw new Error('Telefone do cliente não encontrado');
       }
 
+      // Validar e formatar número
+      const cleanPhone = finalClienteTelefone.replace(/\D/g, '');
+      const formattedPhone = cleanPhone.startsWith('55') ? cleanPhone : `55${cleanPhone}`;
+
       // Send via Evolution API
       const { data: session } = await supabase.auth.getSession();
-      if (session?.session && evolutionInstance) {
+      if (session?.session && selectedAtendimentoId) {
         await fetch(`https://ptwrrcqttnvcvlnxsvut.supabase.co/functions/v1/whatsapp-send`, {
           method: 'POST',
           headers: {
@@ -584,13 +897,13 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
             'Authorization': `Bearer ${session.session.access_token}`
           },
           body: JSON.stringify({
-            to: clienteTelefone,
+            to: formattedPhone, // Usar número formatado
             mediaType,
             mediaUrl: publicUrl,
             filename: selectedFile.name,
             caption: messageInput.trim() || (isImage ? undefined : selectedFile.name),
-            source: 'evolution',
-            evolutionInstanceName: evolutionInstance
+            atendimentoId: selectedAtendimentoId, // Passar atendimentoId para identificar o número correto
+            source: 'evolution'
           })
         });
       }
@@ -651,19 +964,23 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
         .from('chat-audios')
         .getPublicUrl(filePath);
 
-      if (!clienteTelefone) {
+      if (!finalClienteTelefone) {
         throw new Error('Telefone do cliente não encontrado');
       }
 
       // Send audio via Evolution API
+      // Validar e formatar número de telefone
+      const cleanPhone = finalClienteTelefone.replace(/\D/g, '');
+      const formattedPhone = cleanPhone.startsWith('55') ? cleanPhone : `55${cleanPhone}`;
+      
       const { data: session } = await supabase.auth.getSession();
-      if (session?.session && evolutionInstance) {
+      if (session?.session && selectedAtendimentoId) {
         const { data, error } = await supabase.functions.invoke('whatsapp-send', {
           body: {
-            to: clienteTelefone,
+            to: formattedPhone, // Usar número formatado
             audioUrl: publicUrl,
-            source: 'evolution',
-            evolutionInstanceName: evolutionInstance
+            atendimentoId: selectedAtendimentoId, // Passar atendimentoId para identificar o número correto
+            source: 'evolution'
           },
         });
 
@@ -692,6 +1009,109 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
       console.error("Erro ao enviar áudio:", error);
       toast.error('Erro ao enviar áudio');
       throw error;
+    }
+  };
+
+  // Handle creating new contact and starting conversation
+  const handleCreateNewContact = async () => {
+    if (!newContactPhone || !evolutionInstance) {
+      toast.error("Número de telefone é obrigatório");
+      return;
+    }
+
+    // Validate phone number format (should have country code)
+    if (newContactPhone.length < 10) {
+      toast.error("Número de telefone inválido. Use o formato: código do país + DDD + número");
+      return;
+    }
+
+    setIsCreatingContact(true);
+    try {
+      // Format phone number (ensure it starts with country code)
+      const formattedPhone = newContactPhone.startsWith('55') 
+        ? newContactPhone 
+        : `55${newContactPhone}`;
+
+      // Check if cliente already exists
+      let clienteId: string;
+      const { data: existingCliente } = await supabase
+        .from('clientes')
+        .select('id')
+        .eq('telefone', formattedPhone)
+        .maybeSingle();
+
+      if (existingCliente) {
+        clienteId = existingCliente.id;
+        // Update name if provided
+        if (newContactName && newContactName.trim()) {
+          await supabase
+            .from('clientes')
+            .update({ nome: newContactName.trim() })
+            .eq('id', clienteId);
+        }
+      } else {
+        // Create new cliente
+        const clienteName = newContactName.trim() || `Cliente ${formattedPhone}`;
+        const { data: newCliente, error: clienteError } = await supabase
+          .from('clientes')
+          .insert({
+            nome: clienteName,
+            telefone: formattedPhone,
+          })
+          .select('id')
+          .single();
+
+        if (clienteError) throw clienteError;
+        clienteId = newCliente.id;
+      }
+
+      // Get whatsapp_number_id for personal number
+      const { data: whatsappNumber } = await supabase
+        .from('whatsapp_numbers')
+        .select('id')
+        .eq('vendedor_id', vendedorId)
+        .eq('number_type', 'pessoal')
+        .eq('api_type', 'evolution')
+        .eq('is_active', true)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      // Create new atendimento
+      const { data: newAtendimento, error: atendimentoError } = await supabase
+        .from('atendimentos')
+        .insert({
+          cliente_id: clienteId,
+          vendedor_fixo_id: vendedorId,
+          marca_veiculo: 'A definir',
+          status: 'vendedor_intervindo',
+          source: 'evolution',
+          evolution_instance_name: evolutionInstance,
+          number_type: 'pessoal',
+          whatsapp_number_id: whatsappNumber?.id || null,
+        })
+        .select('id')
+        .single();
+
+      if (atendimentoError) throw atendimentoError;
+
+      // Refresh atendimentos list
+      await fetchAtendimentos(evolutionInstance);
+
+      // Select the new atendimento
+      setSelectedAtendimentoId(newAtendimento.id);
+
+      // Close dialog and reset form
+      setShowNewContactDialog(false);
+      setNewContactPhone("");
+      setNewContactName("");
+
+      toast.success("Conversa iniciada com sucesso!");
+    } catch (error) {
+      console.error('Error creating new contact:', error);
+      toast.error(`Erro ao criar conversa: ${error instanceof Error ? error.message : 'Erro desconhecido'}`);
+    } finally {
+      setIsCreatingContact(false);
     }
   };
 
@@ -814,7 +1234,7 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
                 Número Pessoal - Chat ao Vivo
               </CardTitle>
               <CardDescription className="mt-2 text-base">
-                Conversas do seu número pessoal via Evolution API
+                Conversas do seu número pessoal 
               </CardDescription>
             </div>
             <div className="flex items-center gap-3">
@@ -844,10 +1264,77 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
               {/* Lista de Atendimentos */}
               <Card className="lg:col-span-1">
                 <CardHeader>
-                  <CardTitle className="text-base flex items-center gap-2">
-                    <MessageSquare className="h-5 w-5" />
-                    Conversas Ativas ({filteredAtendimentos.length})
-                  </CardTitle>
+                  <div className="flex items-center justify-between">
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <MessageSquare className="h-5 w-5" />
+                      Conversas Ativas ({filteredAtendimentos.length})
+                    </CardTitle>
+                    <Dialog open={showNewContactDialog} onOpenChange={setShowNewContactDialog}>
+                      <DialogTrigger asChild>
+                        <Button size="sm" className="gap-2">
+                          <UserPlus className="h-4 w-4" />
+                          Nova Conversa
+                        </Button>
+                      </DialogTrigger>
+                      <DialogContent>
+                        <DialogHeader>
+                          <DialogTitle>Iniciar Nova Conversa</DialogTitle>
+                          <DialogDescription>
+                            Adicione um número de telefone para iniciar uma conversa no seu número pessoal.
+                          </DialogDescription>
+                        </DialogHeader>
+                        <div className="space-y-4 py-4">
+                          <div className="space-y-2">
+                            <Label htmlFor="contact-name">Nome do Contato</Label>
+                            <Input
+                              id="contact-name"
+                              placeholder="Ex: João Silva"
+                              value={newContactName}
+                              onChange={(e) => setNewContactName(e.target.value)}
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <Label htmlFor="contact-phone">Número de Telefone *</Label>
+                            <Input
+                              id="contact-phone"
+                              placeholder="5511999999999 (com código do país)"
+                              value={newContactPhone}
+                              onChange={(e) => setNewContactPhone(e.target.value.replace(/\D/g, ''))}
+                              required
+                            />
+                            <p className="text-xs text-muted-foreground">
+                              Formato: código do país + DDD + número (ex: 5511999999999)
+                            </p>
+                          </div>
+                        </div>
+                        <DialogFooter>
+                          <Button
+                            variant="outline"
+                            onClick={() => {
+                              setShowNewContactDialog(false);
+                              setNewContactPhone("");
+                              setNewContactName("");
+                            }}
+                          >
+                            Cancelar
+                          </Button>
+                          <Button
+                            onClick={handleCreateNewContact}
+                            disabled={!newContactPhone || isCreatingContact}
+                          >
+                            {isCreatingContact ? (
+                              <>
+                                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                                Criando...
+                              </>
+                            ) : (
+                              "Iniciar Conversa"
+                            )}
+                          </Button>
+                        </DialogFooter>
+                      </DialogContent>
+                    </Dialog>
+                  </div>
                   <div className="mt-3">
                     <UnifiedSearch 
                       onSearchChange={(query) => setSearchTerm(query)}
@@ -996,7 +1483,8 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
                                   {atendimento.marca_veiculo} {atendimento.modelo_veiculo}
                                 </p>
                                 <div className="flex items-center gap-0.5 shrink-0">
-                                  {lastMessages[atendimento.id]?.isWindowExpired && (
+                                  {/* Badge de 24h desabilitado para números pessoais */}
+                                  {false && lastMessages[atendimento.id]?.isWindowExpired && (
                                     <Badge 
                                       variant="outline" 
                                       className="text-[10px] gap-0.5 px-1 py-0 h-4 border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-400"
@@ -1146,7 +1634,8 @@ export function PersonalNumberChat({ vendedorId, vendedorNome }: PersonalNumberC
                 {/* Input Area */}
                 {selectedAtendimentoId && (
                   <div className="shrink-0 border-t border-border/20 bg-background/95 backdrop-blur-sm">
-                    {isWindowClosed ? (
+                    {/* Janela de 24h desabilitada para números pessoais - sempre permitir envio */}
+                    {false && isWindowClosed ? (
                       <WhatsAppWindowAlert 
                         lastClientMessageAt={lastClientMessageAt}
                         hoursSinceLast={hoursSinceLast}

@@ -7,7 +7,7 @@ import { Separator } from "@/components/ui/separator";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2, CheckCircle, XCircle, AlertCircle, Smartphone, Trash2, Plus, RefreshCw, Link, QrCode, Wifi, WifiOff, PowerOff, User, Unplug, Plug } from "lucide-react";
+import { Loader2, CheckCircle, XCircle, AlertCircle, Smartphone, Trash2, Plus, RefreshCw, Link, QrCode, Wifi, WifiOff, PowerOff, Unplug, Plug, User } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 interface EvolutionInstance {
   name?: string; // Evolution API returns "name" for instance name
@@ -33,26 +33,10 @@ interface EvolutionInstance {
     profilePictureUrl?: string;
   };
 }
-interface Vendedor {
-  id: string;
-  nome: string;
-  email: string;
-}
-interface VendedorAssociation {
-  usuario_id: string;
-  evolution_instance_name: string | null;
-  evolution_status: string | null;
-  usuario?: {
-    nome: string;
-    email: string;
-  };
-}
 interface Props {
-  vendedores: Vendedor[];
+  vendedores?: never; // Não usado mais - removido para simplificar
 }
-export function EvolutionInstanceManager({
-  vendedores
-}: Props) {
+export function EvolutionInstanceManager(_props: Props) {
   const {
     toast
   } = useToast();
@@ -65,7 +49,6 @@ export function EvolutionInstanceManager({
   const [evolutionLoading, setEvolutionLoading] = useState(true);
   const [evolutionConfigId, setEvolutionConfigId] = useState<string | null>(null);
   const [instances, setInstances] = useState<EvolutionInstance[]>([]);
-  const [vendedorAssociations, setVendedorAssociations] = useState<VendedorAssociation[]>([]);
   const [loading, setLoading] = useState(false);
   const [creatingInstance, setCreatingInstance] = useState(false);
 
@@ -75,7 +58,6 @@ export function EvolutionInstanceManager({
   // Create instance form
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newInstanceName, setNewInstanceName] = useState("");
-  const [selectedVendedor, setSelectedVendedor] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
 
   // QR Code dialog
@@ -84,16 +66,9 @@ export function EvolutionInstanceManager({
   const [currentInstanceName, setCurrentInstanceName] = useState("");
   const [loadingQr, setLoadingQr] = useState(false);
 
-  // Associate dialog
-  const [associateDialogOpen, setAssociateDialogOpen] = useState(false);
-  const [instanceToAssociate, setInstanceToAssociate] = useState<string>("");
-  const [vendedorToAssociate, setVendedorToAssociate] = useState("");
-  const [associating, setAssociating] = useState(false);
-
   // Load saved Evolution config on mount
   useEffect(() => {
     loadEvolutionConfig();
-    loadVendedorAssociations();
   }, []);
 
   // Polling for instance status updates
@@ -174,23 +149,6 @@ export function EvolutionInstanceManager({
       console.error('Error fetching instances:', error);
     } finally {
       setLoading(false);
-    }
-  };
-  const loadVendedorAssociations = async () => {
-    try {
-      const {
-        data,
-        error
-      } = await supabase.from('config_vendedores').select(`
-          usuario_id,
-          evolution_instance_name,
-          evolution_status,
-          usuarios:usuario_id (nome, email)
-        ` as any);
-      if (error) throw error;
-      setVendedorAssociations(data as any || []);
-    } catch (error) {
-      console.error('Error loading vendedor associations:', error);
     }
   };
   const saveEvolutionCredentials = async () => {
@@ -370,7 +328,6 @@ export function EvolutionInstanceManager({
           evolutionApiUrl,
           evolutionApiKey,
           instanceData: {
-            vendedorId: selectedVendedor || null,
             instanceName: newInstanceName,
             phoneNumber: phoneNumber || null
           }
@@ -388,11 +345,9 @@ export function EvolutionInstanceManager({
           setQrDialogOpen(true);
         }
         setNewInstanceName("");
-        setSelectedVendedor("");
         setPhoneNumber("");
         setShowCreateForm(false);
         fetchInstances();
-        loadVendedorAssociations();
       } else {
         toast({
           title: "Erro ao criar instância",
@@ -434,17 +389,6 @@ export function EvolutionInstanceManager({
           description: `A instância "${instanceName}" foi removida`
         });
         fetchInstances();
-
-        // Clear association for any vendedor using this instance
-        try {
-          await (supabase as any).from('config_vendedores').update({
-            evolution_instance_name: null,
-            evolution_status: 'disconnected'
-          }).eq('evolution_instance_name', instanceName);
-        } catch (clearError) {
-          console.error('Error clearing association:', clearError);
-        }
-        loadVendedorAssociations();
       } else {
         toast({
           title: "Erro ao deletar",
@@ -589,43 +533,6 @@ export function EvolutionInstanceManager({
     }
   };
   
-  const associateInstanceToVendedor = async () => {
-    if (!instanceToAssociate || !vendedorToAssociate) {
-      toast({
-        title: "Seleção incompleta",
-        description: "Selecione uma instância e um vendedor",
-        variant: "destructive"
-      });
-      return;
-    }
-    setAssociating(true);
-    try {
-      const {
-        error
-      } = await supabase.from('config_vendedores').update({
-        evolution_instance_name: instanceToAssociate,
-        evolution_status: 'connected'
-      } as any).eq('usuario_id', vendedorToAssociate);
-      if (error) throw error;
-      toast({
-        title: "Instância associada",
-        description: `A instância foi vinculada ao vendedor com sucesso`
-      });
-      setAssociateDialogOpen(false);
-      setInstanceToAssociate("");
-      setVendedorToAssociate("");
-      loadVendedorAssociations();
-    } catch (error) {
-      console.error('Error associating instance:', error);
-      toast({
-        title: "Erro ao associar",
-        description: error instanceof Error ? error.message : "Erro desconhecido",
-        variant: "destructive"
-      });
-    } finally {
-      setAssociating(false);
-    }
-  };
   const getConnectionStatusColor = (instance: EvolutionInstance) => {
     const state = instance.connectionStatus || instance.instance?.state || instance.state;
     switch (state) {
@@ -651,9 +558,6 @@ export function EvolutionInstanceManager({
       default:
         return 'Desconhecido';
     }
-  };
-  const getAssociatedVendedor = (instanceName: string) => {
-    return vendedorAssociations.find(a => a.evolution_instance_name === instanceName);
   };
   if (evolutionLoading) {
     return <div className="flex justify-center py-8">
@@ -758,21 +662,6 @@ export function EvolutionInstanceManager({
                 </div>
 
                 <div className="space-y-2">
-                  <Label htmlFor="associate-vendedor">Associar a Vendedor (opcional)</Label>
-                  <Select value={selectedVendedor || "none"} onValueChange={v => setSelectedVendedor(v === "none" ? "" : v)}>
-                    <SelectTrigger id="associate-vendedor">
-                      <SelectValue placeholder="Selecione um vendedor" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">Nenhum</SelectItem>
-                      {vendedores.map(vend => <SelectItem key={vend.id} value={vend.id}>
-                          {vend.nome}
-                        </SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-2 md:col-span-2">
                   <Label htmlFor="phone-number">Número do WhatsApp (opcional)</Label>
                   <Input id="phone-number" placeholder="5511999999999" value={phoneNumber} onChange={e => setPhoneNumber(e.target.value)} />
                   <p className="text-xs text-muted-foreground">Número com código do país (sem + ou espaços)</p>
@@ -814,7 +703,6 @@ export function EvolutionInstanceManager({
           const profileName = instance.profileName || instance.instance?.profileName;
           const ownerNumber = instance.number || instance.ownerJid?.replace('@s.whatsapp.net', '') || instance.owner || instance.instance?.owner;
           const profilePicture = instance.profilePicUrl || instance.profilePictureUrl || instance.instance?.profilePictureUrl;
-          const associatedVendedor = getAssociatedVendedor(instanceName);
           return <div key={instanceName || instance.instanceId} className={`p-4 rounded-lg border transition-colors ${isConnected ? 'border-success/30 bg-success/5' : 'border-muted bg-card hover:bg-accent/5'}`}>
                     <div className="flex items-start justify-between gap-4">
                       {/* Left side - Instance info */}
@@ -847,15 +735,6 @@ export function EvolutionInstanceManager({
                               </p>}
                           </div>
 
-                          {/* Associated vendedor */}
-                          {associatedVendedor ? <div className="mt-2 inline-flex items-center gap-1 px-2 py-1 bg-primary/10 rounded-md">
-                              <Link className="h-3 w-3 text-primary" />
-                              <span className="text-xs text-primary font-medium">
-                                {(associatedVendedor as any).usuarios?.nome || 'Vendedor associado'}
-                              </span>
-                            </div> : <p className="text-xs text-muted-foreground mt-2 italic">
-                              Sem vendedor associado
-                            </p>}
                         </div>
                       </div>
 
@@ -871,14 +750,6 @@ export function EvolutionInstanceManager({
                         {/* Restart button */}
                         <Button variant="outline" size="sm" onClick={() => restartInstance(instanceName)} title="Reiniciar instância">
                           <RefreshCw className="h-4 w-4" />
-                        </Button>
-
-                        {/* Associate button */}
-                        <Button variant="outline" size="sm" onClick={() => {
-                  setInstanceToAssociate(instanceName);
-                  setAssociateDialogOpen(true);
-                }} title="Associar a vendedor">
-                          <Link className="h-4 w-4" />
                         </Button>
 
                         {/* Delete button */}
@@ -929,45 +800,5 @@ export function EvolutionInstanceManager({
         </DialogContent>
       </Dialog>
 
-      {/* Associate Dialog */}
-      <Dialog open={associateDialogOpen} onOpenChange={setAssociateDialogOpen}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Associar Instância a Vendedor</DialogTitle>
-            <DialogDescription>
-              Vincule a instância "{instanceToAssociate}" a um vendedor do sistema
-            </DialogDescription>
-          </DialogHeader>
-          <div className="py-4 space-y-4">
-            <div className="space-y-2">
-              <Label>Vendedor</Label>
-              <Select value={vendedorToAssociate} onValueChange={setVendedorToAssociate}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Selecione um vendedor" />
-                </SelectTrigger>
-                <SelectContent>
-                  {vendedores.map(vend => <SelectItem key={vend.id} value={vend.id}>
-                      {vend.nome} ({vend.email})
-                    </SelectItem>)}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setAssociateDialogOpen(false)}>
-              Cancelar
-            </Button>
-            <Button onClick={associateInstanceToVendedor} disabled={associating || !vendedorToAssociate} className="bg-green-500 hover:bg-green-600">
-              {associating ? <>
-                  <Loader2 className="h-4 w-4 mr-1 animate-spin" />
-                  Associando...
-                </> : <>
-                  <Link className="h-4 w-4 mr-1" />
-                  Associar
-                </>}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
     </div>;
 }

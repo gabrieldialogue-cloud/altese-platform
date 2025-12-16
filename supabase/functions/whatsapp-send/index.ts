@@ -77,7 +77,7 @@ serve(async (req) => {
 
       // Fallback: Try to find by number_type and vendedor_id (for personal numbers)
       if (!numberConfig && atendimento?.number_type === 'pessoal' && atendimento.vendedor_fixo_id) {
-        const { data } = await supabase
+        const { data, error: personalNumberError } = await supabase
           .from('whatsapp_numbers')
           .select('*')
           .eq('number_type', 'pessoal')
@@ -85,27 +85,51 @@ serve(async (req) => {
           .eq('is_active', true)
           .order('created_at', { ascending: false })
           .limit(1)
-          .single();
+          .maybeSingle();
         
         if (data) {
           numberConfig = data;
           console.log(`Using vendedor's personal number: ${data.name} (${data.api_type})`);
+        } else if (personalNumberError) {
+          console.error('Error fetching personal number:', personalNumberError);
+        }
+      }
+      
+      // Also try if number_type is null but vendedor_fixo_id exists (old atendimentos)
+      if (!numberConfig && !atendimento?.number_type && atendimento?.vendedor_fixo_id) {
+        const { data, error: fallbackError } = await supabase
+          .from('whatsapp_numbers')
+          .select('*')
+          .eq('number_type', 'pessoal')
+          .eq('vendedor_id', atendimento.vendedor_fixo_id)
+          .eq('is_active', true)
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        
+        if (data) {
+          numberConfig = data;
+          console.log(`Using vendedor's personal number (fallback for old atendimento): ${data.name} (${data.api_type})`);
+        } else if (fallbackError) {
+          console.error('Error in fallback personal number lookup:', fallbackError);
         }
       }
 
       // Legacy fallback: Use evolution_instance_name from atendimento
       if (!numberConfig && atendimento?.evolution_instance_name) {
-        const { data } = await supabase
+        const { data, error: legacyError } = await supabase
           .from('whatsapp_numbers')
           .select('*')
           .eq('api_type', 'evolution')
           .eq('evolution_instance_name', atendimento.evolution_instance_name)
           .eq('is_active', true)
-          .single();
+          .maybeSingle();
         
         if (data) {
           numberConfig = data;
           console.log(`Using legacy evolution instance: ${data.name}`);
+        } else if (legacyError) {
+          console.error('Error fetching legacy instance:', legacyError);
         }
       }
     }
@@ -151,9 +175,16 @@ serve(async (req) => {
         return await sendViaEvolutionLegacy(supabase, { to, message, audioUrl, mediaType, mediaUrl, filename, caption, atendimentoId }, evolutionConfig);
       }
 
+      console.error('No WhatsApp number configuration found. atendimentoId:', atendimentoId);
       return new Response(
-        JSON.stringify({ error: 'Nenhum número WhatsApp configurado' }),
-        { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        JSON.stringify({ 
+          error: 'Nenhum número WhatsApp configurado para este atendimento', 
+          details: { 
+            atendimentoId,
+            message: 'Verifique se o atendimento tem um whatsapp_number_id ou se o vendedor tem um número pessoal configurado'
+          } 
+        }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
 

@@ -52,11 +52,11 @@ serve(async (req) => {
     }
 
     if (action === 'create_instance') {
-      const { vendedorId, instanceName, phoneNumber } = instanceData;
+      const { instanceName, phoneNumber } = instanceData;
 
-      if (!vendedorId || !instanceName) {
+      if (!instanceName) {
         return new Response(
-          JSON.stringify({ success: false, message: 'Vendedor e nome da instância são obrigatórios' }),
+          JSON.stringify({ success: false, message: 'Nome da instância é obrigatório' }),
           { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 }
         );
       }
@@ -98,20 +98,7 @@ serve(async (req) => {
           qrCode = qrData.base64 || qrData.qrcode?.base64 || null;
         }
 
-        // Update vendedor config
-        const { error: dbError } = await supabase
-          .from('config_vendedores')
-          .update({
-            evolution_instance_name: instanceName,
-            evolution_phone_number: phoneNumber || null,
-            evolution_status: existingStatus === 'open' ? 'connected' : 'pending_qr',
-          })
-          .eq('usuario_id', vendedorId);
-
-        if (dbError) {
-          console.error('Error updating vendedor config:', dbError);
-        }
-
+        // Instance exists - return QR code for reconnection
         return new Response(
           JSON.stringify({
             success: true,
@@ -214,20 +201,7 @@ serve(async (req) => {
         qrCode = qrData.base64 || qrData.qrcode?.base64 || null;
       }
 
-      // Store vendedor instance mapping in database
-      const { error: dbError } = await supabase
-        .from('config_vendedores')
-        .update({
-          evolution_instance_name: instanceName,
-          evolution_phone_number: phoneNumber || null,
-          evolution_status: 'pending_qr',
-        })
-        .eq('usuario_id', vendedorId);
-
-      if (dbError) {
-        console.error('Error updating vendedor config:', dbError);
-      }
-
+      // Instance created successfully - return QR code
       return new Response(
         JSON.stringify({
           success: true,
@@ -305,13 +279,14 @@ serve(async (req) => {
         
         console.log(`Syncing status for ${instanceName}: Evolution state=${state}, DB status=${evolutionStatus}`);
         
+        // Update status in whatsapp_numbers table instead of config_vendedores
         const { error: updateError } = await supabase
-          .from('config_vendedores')
+          .from('whatsapp_numbers')
           .update({ evolution_status: evolutionStatus })
           .eq('evolution_instance_name', instanceName);
           
         if (updateError) {
-          console.error('Error updating evolution_status:', updateError);
+          console.error('Error updating evolution_status in whatsapp_numbers:', updateError);
         }
       }
       
@@ -326,7 +301,7 @@ serve(async (req) => {
     }
 
     if (action === 'delete_instance') {
-      const { instanceName, vendedorId } = instanceData;
+      const { instanceName } = instanceData;
 
       // Try to delete from Evolution API
       const deleteResponse = await fetch(`${apiUrl}/instance/delete/${instanceName}`, {
@@ -346,20 +321,17 @@ serve(async (req) => {
         );
       }
 
-      // Clean up database - clear the evolution config from vendedor
-      if (vendedorId) {
-        const { error: dbError } = await supabase
-          .from('config_vendedores')
-          .update({
-            evolution_instance_name: null,
-            evolution_phone_number: null,
-            evolution_status: 'disconnected',
-          })
-          .eq('usuario_id', vendedorId);
+      // Clean up database - mark as disconnected in whatsapp_numbers
+      const { error: dbError } = await supabase
+        .from('whatsapp_numbers')
+        .update({
+          evolution_status: 'disconnected',
+          is_active: false,
+        })
+        .eq('evolution_instance_name', instanceName);
 
-        if (dbError) {
-          console.error('Error cleaning vendedor config:', dbError);
-        }
+      if (dbError) {
+        console.error('Error updating whatsapp_numbers after deletion:', dbError);
       }
 
       console.log('Instance deleted:', instanceName, deleteResponse.status === 404 ? '(was already deleted from Evolution)' : '');

@@ -16,15 +16,49 @@ serve(async (req) => {
     const supabaseServiceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
     const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
 
-    const { nome, email, senha, especialidade_marca } = await req.json();
-
-    // Validate input
-    if (!nome || !email || !senha || !especialidade_marca) {
+    let body;
+    try {
+      body = await req.json();
+      console.log('Request body received:', JSON.stringify(body, null, 2));
+    } catch (jsonError) {
+      console.error('Error parsing JSON:', jsonError);
       return new Response(
-        JSON.stringify({ error: 'Todos os campos são obrigatórios' }),
+        JSON.stringify({ error: 'Erro ao processar dados da requisição. Verifique se os dados estão no formato correto.' }),
         { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
+    
+    const { nome, email, senha, especialidade_marca } = body || {};
+
+    // Validate input - verificar se os campos essenciais existem e não são vazios
+    if (!nome || typeof nome !== 'string' || nome.trim() === '') {
+      console.error('Validation error: nome is missing or empty');
+      return new Response(
+        JSON.stringify({ error: 'Nome é obrigatório' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (!email || typeof email !== 'string' || email.trim() === '') {
+      console.error('Validation error: email is missing or empty');
+      return new Response(
+        JSON.stringify({ error: 'Email é obrigatório' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    if (!senha || typeof senha !== 'string' || senha.trim() === '') {
+      console.error('Validation error: senha is missing or empty');
+      return new Response(
+        JSON.stringify({ error: 'Senha é obrigatória' }),
+        { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
+    // especialidade_marca pode ser vazio, mas não null
+    const especialidadeFinal = (especialidade_marca && typeof especialidade_marca === 'string') ? especialidade_marca : '';
+    
+    console.log('Validated data:', { nome: nome.trim(), email: email.trim(), senha: '***', especialidade_marca: especialidadeFinal });
 
     if (senha.length < 6) {
       return new Response(
@@ -84,7 +118,7 @@ serve(async (req) => {
       .from('config_vendedores')
       .insert({
         usuario_id: usuarioData.id,
-        especialidade_marca,
+        especialidade_marca: especialidadeFinal,
         prioridade: '3',
         status_online: false,
       });
@@ -116,7 +150,7 @@ serve(async (req) => {
           id: usuarioData.id,
           nome: usuarioData.nome,
           email: usuarioData.email,
-          especialidade_marca,
+          especialidade_marca: especialidadeFinal,
         }
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }

@@ -56,6 +56,14 @@ serve(async (req) => {
     console.log('Deleting clientes records...');
     await supabase.from('clientes').delete().neq('id', '00000000-0000-0000-0000-000000000000');
     
+    // Delete all WhatsApp numbers (principal and pessoal)
+    console.log('Deleting whatsapp_numbers records (all types)...');
+    await supabase.from('whatsapp_numbers').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+    
+    // Delete Evolution API configuration
+    console.log('Deleting evolution_config records...');
+    await supabase.from('evolution_config').delete().neq('id', '00000000-0000-0000-0000-000000000000');
+    
     console.log('Deleting config_vendedores records...');
     await supabase.from('config_vendedores').delete().neq('id', '00000000-0000-0000-0000-000000000000');
     
